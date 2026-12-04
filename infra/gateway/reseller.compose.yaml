@@ -1,0 +1,6 @@
+services:
+  gateway:
+    environment:
+      OPENAI_API_BASE: https://shprotoness-ai.jq9gfk.workers.dev/v1
+      OPENAI_API_KEY: ${PROVIDER_API_KEY:?Set PROVIDER_API_KEY in the local env file}
+      GATEWAY_MODEL: openai/gpt-6.1-sol
