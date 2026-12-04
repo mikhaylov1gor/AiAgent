@@ -13,10 +13,11 @@ from dataclasses import replace
 
 from core.agent_loop import Agent, ToolEvent
 from core.llm import GatewayClient, GatewayConfig, LLMError, LLMResponse, Message
-from core.prompts import load_system_prompt
+from core.prompts import SKILLS_DIR, load_system_prompt
+from core.skills import ReadSkillTool, SkillLibrary
 from core.tools import ToolRegistry, Workspace, create_fs_tools
 
-HELP = "Команды: /reset — очистить историю, /exit — выйти."
+HELP = "Команды: /skills — список навыков, /reset — очистить историю, /exit — выйти."
 OFFLINE_HELP = 'Офлайн-режим: вводите `имя_инструмента {JSON}`, например: read_file {"path": "README.md"}'
 
 
@@ -49,7 +50,7 @@ def print_event(event: ToolEvent) -> None:
         print(f"  ✗ {event.result.splitlines()[0]}")
 
 
-async def chat(agent: Agent) -> None:
+async def chat(agent: Agent, skills: SkillLibrary) -> None:
     while True:
         try:
             line = input("\nВы: ").strip()
@@ -59,6 +60,10 @@ async def chat(agent: Agent) -> None:
             continue
         if line in ("/exit", "/quit"):
             return
+        if line == "/skills":
+            for skill in skills.all():
+                print(f"- {skill.name}: {skill.description}")
+            continue
         if line == "/reset":
             agent.reset()
             print("История очищена.")
@@ -74,6 +79,9 @@ async def chat(agent: Agent) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Временный CLI ассистента")
     parser.add_argument("--workspace", default=".", help="директория, доступная инструментам")
+    parser.add_argument(
+        "--skills", action="append", default=[], help="дополнительная папка навыков"
+    )
     parser.add_argument("--model", help="имя модели в шлюзе (или LLM_MODEL)")
     parser.add_argument("--offline", action="store_true", help="работать без LLM-шлюза")
     args = parser.parse_args()
@@ -86,17 +94,23 @@ def main() -> int:
     if args.model:
         config = replace(config, model=args.model)
 
+    # пользовательские папки идут первыми и могут переопределить встроенный навык
+    skills = SkillLibrary([*args.skills, SKILLS_DIR])
+    tools = ToolRegistry(create_fs_tools(workspace))
+    if skills:
+        tools.register(ReadSkillTool(skills))
+
     agent = Agent(
         llm=OfflineLLM() if args.offline else GatewayClient(config),
-        tools=ToolRegistry(create_fs_tools(workspace)),
-        system_prompt=load_system_prompt(),
+        tools=tools,
+        system_prompt=load_system_prompt(skills),
         on_event=print_event,
     )
     print(f"Workspace: {workspace.root}")
     print(OFFLINE_HELP if args.offline else f"Шлюз: {config.base_url}, модель: {config.model}")
     print(HELP)
     try:
-        asyncio.run(chat(agent))
+        asyncio.run(chat(agent, skills))
     except KeyboardInterrupt:
         print()
     return 0
