@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from core.llm import LLMClient, Message
+from core.compaction import CompactionResult, Compactor
+from core.llm import ContextOverflowError, LLMClient, LLMError, LLMResponse, Message
 from core.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -19,6 +23,7 @@ class ToolEvent:
 
 
 EventHandler = Callable[[ToolEvent], None]
+CompactionHandler = Callable[[CompactionResult], None]
 
 
 class Agent:
@@ -31,6 +36,8 @@ class Agent:
         system_prompt: str = "",
         max_iterations: int = 20,
         on_event: EventHandler | None = None,
+        compactor: Compactor | None = None,
+        on_compaction: CompactionHandler | None = None,
     ) -> None:
         if max_iterations < 1:
             raise ValueError("max_iterations must be positive")
@@ -39,6 +46,8 @@ class Agent:
         self.system_prompt = system_prompt
         self.max_iterations = max_iterations
         self.on_event = on_event
+        self.compactor = compactor
+        self.on_compaction = on_compaction
         self.history: list[Message] = []  # без системного промпта
 
     def reset(self) -> None:
@@ -50,18 +59,18 @@ class Agent:
         Ошибки LLM (`LLMError`) пробрасываются вызывающему. История при этом
         остаётся корректной: на каждый tool_call есть ответ.
         """
-        self.history.append({"role": "user", "content": user_input})
-        start = len(self.history)
+        request: Message = {"role": "user", "content": user_input}
+        self.history.append(request)
         try:
             return await self._loop()
         except BaseException:
-            if len(self.history) == start:  # модель не успела ответить
+            if self.history and self.history[-1] is request:  # модель не успела ответить
                 self.history.pop()
             raise
 
     async def _loop(self) -> str:
         for _ in range(self.max_iterations):
-            response = await self.llm.complete(self._messages(), self.tools.schemas() or None)
+            response = await self._complete()
             message = response.message
             calls = message.get("tool_calls")
             if not calls:
@@ -74,6 +83,52 @@ class Agent:
         text = f"Остановлено: достигнут лимит в {self.max_iterations} шагов."
         self.history.append({"role": "assistant", "content": text})
         return text
+
+    async def compact(self) -> CompactionResult | None:
+        """Принудительно сжать историю."""
+        if self.compactor is None:
+            return None
+        result = await self.compactor.compact(self.history, force=True)
+        if result:
+            self._apply(result)
+        return result
+
+    async def _complete(self) -> LLMResponse:
+        """Запрос к модели с compaction до него или после переполнения контекста."""
+        schemas = self.tools.schemas() or None
+        if self.compactor and self.compactor.needs_compaction(self._messages(), schemas):
+            try:
+                result = await self.compactor.compact(self.history)
+            except LLMError as exc:  # пробуем без сжатия: оценка могла быть завышена
+                logger.warning("Compaction failed: %s", exc)
+            else:
+                if result:
+                    self._apply(result)
+
+        messages = self._messages()
+        try:
+            response = await self.llm.complete(messages, schemas)
+        except ContextOverflowError as overflow:
+            if self.compactor is None:
+                raise
+            try:
+                result = await self.compactor.compact(self.history, force=True)
+            except LLMError as exc:
+                logger.warning("Compaction failed: %s", exc)
+                raise overflow
+            if result is None:
+                raise
+            self._apply(result)
+            messages = self._messages()
+            response = await self.llm.complete(messages, schemas)
+        if self.compactor:
+            self.compactor.calibrate(messages, schemas, response.usage)
+        return response
+
+    def _apply(self, result: CompactionResult) -> None:
+        self.history[:] = result.history
+        if self.on_compaction:
+            self.on_compaction(result)
 
     async def _execute_calls(self, calls: list[dict[str, Any]]) -> None:
         """Выполняет вызовы по порядку и дописывает ответы `role=tool`."""

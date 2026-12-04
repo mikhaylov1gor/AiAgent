@@ -26,6 +26,18 @@ class LLMError(Exception):
     """Шлюз недоступен или вернул некорректный ответ."""
 
 
+class ContextOverflowError(LLMError):
+    """Запрос не помещается в контекстное окно модели."""
+
+
+_OVERFLOW_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "prompt is too long",
+)
+
+
 @dataclass
 class LLMResponse:
     message: Message  # сообщение ассистента в формате OpenAI
@@ -78,7 +90,11 @@ class GatewayClient:
             except urllib.error.HTTPError as exc:
                 with exc:
                     detail = exc.read().decode("utf-8", "replace")[:1000]
-                error = LLMError(f"gateway returned HTTP {exc.code}: {detail}")
+                overflow = exc.code in (400, 413) and any(
+                    marker in detail.lower() for marker in _OVERFLOW_MARKERS
+                )
+                kind = ContextOverflowError if overflow else LLMError
+                error = kind(f"gateway returned HTTP {exc.code}: {detail}")
                 retryable = exc.code in RETRY_STATUSES
             except ValueError as exc:  # например, URL без схемы
                 raise LLMError(f"invalid gateway settings: {exc}") from exc
