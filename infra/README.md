@@ -1,0 +1,40 @@
+# Локальная инфраструктура
+
+Команды выполняются из корня репозитория. Нужны Docker с Linux-контейнерами, Compose v2 и Python 3.10+ на хосте. На Windows подходит Docker Desktop.
+
+## Запуск
+
+1. Создайте выделенный каталог командой `python -c "from pathlib import Path; Path('docker-data/workspace').mkdir(parents=True, exist_ok=True)"`. Другой каталог можно указать в `SANDBOX_WORKSPACE` в корневом `.env`. В Linux владельцу каталога должны соответствовать `SANDBOX_UID` и `SANDBOX_GID` (по умолчанию оба 1000).
+2. Для реальных запросов добавьте в корневой `.env` строку `OPENAI_API_KEY=...`. Файл игнорируется Git. Compose передаёт ключ только шлюзу.
+3. Выполните `docker compose build sandbox` и `docker compose up -d gateway`. Готовность шлюза можно проверить запросом GET к `http://127.0.0.1:4000/v1/models`. Для остановки выполните `docker compose down`.
+
+Шлюз слушает только loopback хоста. Клиент ядра по умолчанию использует этот адрес и имя `default`. Модель задаётся переменной `GATEWAY_MODEL` (по умолчанию `openai/gpt-4o-mini`). При переходе на другого провайдера укажите его модель, настройте ключ в gateway-сервисе и повторите `docker compose up -d gateway`.
+
+## Shell
+
+```sh
+python -m infra.sandbox.tool 'echo hello > hello.txt'
+python -m infra.sandbox.tool --shell pwsh 'Get-Content hello.txt'
+python -m infra.sandbox.tool --timeout 1 'sleep 10'
+```
+
+Каждый вызов создаёт одноразовый контейнер без внешней сети. Каталог `/workspace` доступен для записи и сохраняется между вызовами. Ответ содержит `stdout`, `stderr`, `exit_code`, `timed_out` и `truncated`. Лимит каждого потока — 8192 байта. По умолчанию тайм-аут команды — 30 секунд, максимум — 120. Истечение тайм-аута даёт код 124.
+
+Для подключения к существующему реестру команда Core может вызвать `tools.register(ShellTool())` из `infra.sandbox.tool`. Встроенный `core.cli` пока регистрирует только собственные инструменты. Файловым инструментам передайте тот же выделенный каталог через `--workspace`.
+
+## Сквозная проверка
+
+`python -m infra.smoke` вызывает шлюз, передаёт полученный tool call в реестр ядра, выполняет shell в Docker и возвращает результат модели.
+
+Без ключа запустите отдельный тестовый шлюз с детерминированным локальным HTTP-провайдером. Потребуется Compose 2.24.4+ для переопределения порта. Пример для PowerShell:
+
+```powershell
+docker compose -p aiagent-infra-check -f docker-compose.yml -f infra/check/compose.yaml up -d
+$env:LLM_GATEWAY_URL = 'http://127.0.0.1:14000/v1'
+python -m infra.smoke
+docker compose -p aiagent-infra-check -f docker-compose.yml -f infra/check/compose.yaml logs --no-log-prefix gateway | python -m infra.observability.report
+Remove-Item Env:LLM_GATEWAY_URL
+docker compose -p aiagent-infra-check -f docker-compose.yml -f infra/check/compose.yaml down
+```
+
+После запуска дождитесь появления `default` в `/v1/models`. Каждый успешный тест добавляет два запроса и 28 условных токенов. Для рабочего шлюза используйте `docker compose logs --no-log-prefix gateway | python -m infra.observability.report`. Отчёт суммирует доступные после ротации события `llm.request`. Они содержат идентификатор вызова, модель, статус, длительность и расход токенов. Текст сообщений в эти события не записывается.
