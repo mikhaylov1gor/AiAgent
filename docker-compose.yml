@@ -38,5 +38,6 @@ services:
       - type: bind
         source: ${SANDBOX_WORKSPACE:-./docker-data/workspace}
         target: /workspace
+        read_only: ${SANDBOX_READ_ONLY:-false}
         bind:
           create_host_path: false
