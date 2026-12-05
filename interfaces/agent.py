@@ -5,11 +5,22 @@ from pathlib import Path
 from core.agent_loop import Agent
 from core.compaction import Compactor
 from core.llm import GatewayClient
+from core.permissions import AccessController, PrivateData, TaskPermissions
 from core.prompts import SKILLS_DIR, load_system_prompt
 from core.skills import ReadSkillTool, SkillLibrary
-from core.tools import Tool, ToolRegistry, Workspace, create_fs_tools
+from core.tools import Tool, ToolRegistry, Workspace
+from core.tools.guarded import create_guarded_fs_tools
+from core.tools.shell import ShellTool
 from memory.long_term import clean_fact, recall
 from shared.config import ROOT
+
+class InfraShell:
+    """Передаёт одобренные параметры адаптеру Infra без изменений."""
+
+    async def execute(self, request):
+        from infra.sandbox.executor import run_approved
+        return await run_approved(request.host_dir, request.mode, request.shell,
+                                  request.command, request.timeout)
 
 
 class RememberFact(Tool):
@@ -41,15 +52,23 @@ class RecallFacts(Tool):
             return recall(conn, self.owner, query)
 
 
-def build_agent(db, owner, pending, *, llm=None, workspace_root=None):
+def build_agent(db, owner, pending, permissions=None, *, llm=None, workspace_root=None,
+                shell_executor=None):
     owner_dir = hashlib.sha256(owner.encode()).hexdigest()
-    directory = Path(workspace_root or ROOT / "docker-data" / "workspace") / owner_dir
+    workspaces = Path(workspace_root or ROOT / "docker-data" / "workspace")
+    directory = workspaces / owner_dir
     directory.mkdir(parents=True, exist_ok=True)
     workspace = Workspace(directory)
     if db.path.is_relative_to(workspace.root):
         raise ValueError("Храните базу памяти вне рабочего каталога инструментов.")
     skills = SkillLibrary([SKILLS_DIR])
-    tools = ToolRegistry(create_fs_tools(workspace))
+    if permissions is None:  # без задачи подтверждать некому: только workspace
+        permissions = TaskPermissions(owner, 0, "internal")
+    # чужие workspace и база памяти недоступны даже с согласия пользователя
+    access = AccessController(workspace, permissions, PrivateData((workspaces,), db.path))
+    tools = ToolRegistry(create_guarded_fs_tools(access))
+    # единственный shell агента: infra.sandbox.tool.ShellTool не спрашивает согласия
+    tools.register(ShellTool(access, shell_executor or InfraShell()))
     tools.register(ReadSkillTool(skills))
     tools.register(RememberFact(pending))
     tools.register(RecallFacts(db, owner))
