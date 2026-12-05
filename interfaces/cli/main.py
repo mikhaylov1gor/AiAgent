@@ -49,9 +49,10 @@ async def chat(service, read=None, status=None):
         print("Персональный ассистент. /help — команды, /exit — выход.")
         if read is not None:
             print("Shift+Tab — режим bypass: доступ к папкам без вопросов. Shell всегда спрашивает.")
+        read_message = read or (lambda: input(PROMPT))
         while True:
             try:
-                text = (read() if read else input(PROMPT)).strip()
+                text = (await asyncio.to_thread(read_message)).strip()
             except EOFError:
                 break
             if text in ("/exit", "/quit"):
