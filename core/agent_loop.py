@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from core.compaction import CompactionResult, Compactor
+from core.compaction import SUMMARY_PREFIX, CompactionResult, Compactor
 from core.llm import ContextOverflowError, LLMClient, LLMError, LLMResponse, Message
 from core.tools.registry import ToolRegistry
 
@@ -20,6 +20,18 @@ class ToolEvent:
     name: str
     arguments: str
     result: str | None = None  # None — инструмент ещё выполняется
+
+
+@dataclass
+class ContextUsage:
+    """Оценка заполнения контекстного окна, в токенах."""
+
+    total: int  # весь следующий запрос без новой реплики
+    base: int  # из них системный промпт и описания инструментов
+    limit: int  # окно модели
+    trigger: int  # после этого объёма включается автосжатие
+    messages: int
+    summarized: bool  # начало истории уже заменено сводкой
 
 
 EventHandler = Callable[[ToolEvent], None]
@@ -48,6 +60,8 @@ class Agent:
         self.on_event = on_event
         self.compactor = compactor
         self.on_compaction = on_compaction
+        # вызывается с True перед автосжатием и с False после него
+        self.on_compacting: Callable[[bool], None] | None = None
         self.history: list[Message] = []  # без системного промпта
 
     def reset(self) -> None:
@@ -84,6 +98,23 @@ class Agent:
         self.history.append({"role": "assistant", "content": text})
         return text
 
+    def context_usage(self) -> ContextUsage | None:
+        """Оценка по длине текста. None, если compaction не подключён."""
+        if self.compactor is None:
+            return None
+        schemas = self.tools.schemas() or None
+        system = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
+        config = self.compactor.config
+        first = self.history[0].get("content") if self.history else None
+        return ContextUsage(
+            total=self.compactor.estimate(self._messages(), schemas),
+            base=self.compactor.estimate(system, schemas),
+            limit=config.context_tokens,
+            trigger=int(config.context_tokens * config.threshold),
+            messages=len(self.history),
+            summarized=isinstance(first, str) and first.startswith(SUMMARY_PREFIX),
+        )
+
     async def compact(self) -> CompactionResult | None:
         """Принудительно сжать историю."""
         if self.compactor is None:
@@ -98,7 +129,7 @@ class Agent:
         schemas = self.tools.schemas() or None
         if self.compactor and self.compactor.needs_compaction(self._messages(), schemas):
             try:
-                result = await self.compactor.compact(self.history)
+                result = await self._auto_compact()
             except LLMError as exc:  # пробуем без сжатия: оценка могла быть завышена
                 logger.warning("Compaction failed: %s", exc)
             else:
@@ -112,7 +143,7 @@ class Agent:
             if self.compactor is None:
                 raise
             try:
-                result = await self.compactor.compact(self.history, force=True)
+                result = await self._auto_compact(force=True)
             except LLMError as exc:
                 logger.warning("Compaction failed: %s", exc)
                 raise overflow
@@ -124,6 +155,15 @@ class Agent:
         if self.compactor:
             self.compactor.calibrate(messages, schemas, response.usage)
         return response
+
+    async def _auto_compact(self, force: bool = False) -> CompactionResult | None:
+        if self.on_compacting:
+            self.on_compacting(True)
+        try:
+            return await self.compactor.compact(self.history, force=force)
+        finally:
+            if self.on_compacting:
+                self.on_compacting(False)
 
     def _apply(self, result: CompactionResult) -> None:
         self.history[:] = result.history

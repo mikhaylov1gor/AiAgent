@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 from core.agent_loop import Agent
-from core.compaction import Compactor
+from core.compaction import CompactionConfig, Compactor
 from core.llm import GatewayClient
 from core.permissions import AccessController, PrivateData, TaskPermissions
 from core.prompts import SKILLS_DIR, load_system_prompt
@@ -13,7 +13,7 @@ from core.tools.guarded import create_guarded_fs_tools
 from core.tools.shell import ShellTool
 from memory.long_term import clean_fact, recall
 from skills import create_skill_tools
-from shared.config import ROOT
+from shared.config import ROOT, setting
 
 class InfraShell:
     """Передаёт одобренные параметры адаптеру Infra без изменений."""
@@ -22,6 +22,17 @@ class InfraShell:
         from infra.sandbox.executor import run_approved
         return await run_approved(request.host_dir, request.mode, request.shell,
                                   request.command, request.timeout)
+
+
+def compaction_config():
+    """Окно модели из LLM_CONTEXT_TOKENS: переменная окружения или .env в корне."""
+    value = setting("LLM_CONTEXT_TOKENS")
+    if value is None:
+        return CompactionConfig()
+    try:
+        return CompactionConfig(context_tokens=int(value))
+    except ValueError:
+        raise ValueError("LLM_CONTEXT_TOKENS должно быть положительным целым числом.") from None
 
 
 class RememberFact(Tool):
@@ -76,4 +87,7 @@ def build_agent(db, owner, pending, permissions=None, *, llm=None, workspace_roo
     for tool in create_skill_tools(db, owner):  # search, GitHub, reminders, calendars
         tools.register(tool)
     client = llm if llm is not None else GatewayClient()
-    return Agent(client, tools, system_prompt=load_system_prompt(skills), compactor=Compactor(client))
+    # у сводки свой клиент: её текст не должен выводиться как ответ пользователю
+    summarizer = llm if llm is not None else GatewayClient(client.config)
+    return Agent(client, tools, system_prompt=load_system_prompt(skills),
+                 compactor=Compactor(summarizer, compaction_config()))

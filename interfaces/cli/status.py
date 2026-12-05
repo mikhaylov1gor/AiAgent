@@ -91,9 +91,15 @@ class Status:
         self._prefix = _CHANNELS.get(channel, "")
         self._text = "Думаю"
         agent.on_event = self._tool
-        agent.on_compaction = lambda result: self._set("Сжал историю, думаю")
+        agent.on_compacting = lambda active: self._set("Сжимаю контекст" if active else "Думаю")
+        agent.on_compaction = lambda result: self._log(
+            f"  ⟳ контекст сжат: ~{result.tokens_before} → ~{result.tokens_after} токенов"
+        )
         if self.enabled and hasattr(agent.llm, "on_delta"):
             agent.llm.on_delta = self._delta
+
+    def note(self, text):
+        self._set(text)
 
     def waiting(self):
         """Очередь занята другим процессом."""

@@ -17,8 +17,34 @@ log = logging.getLogger(__name__)
 HELP = (
     "/session — текущий диалог\n/sessions — список диалогов\n/new — начать диалог\n"
     "/use ID — вернуться к диалогу\n/history — последние 20 реплик\n"
-    "/remember текст — сохранить факт\n/recall запрос — найти факты"
+    "/remember текст — сохранить факт\n/recall запрос — найти факты\n"
+    "/context — заполнение контекстного окна\n/compact — сжать историю в сводку"
 )
+CONTEXT_COMMANDS = ("/context", "/compact")
+
+
+def _number(value):
+    return f"{value:,}".replace(",", " ")
+
+
+def context_report(session_id, usage):
+    percent = 100 * usage.total / usage.limit
+    filled = min(20, round(percent / 5))
+    lines = [
+        f"Сессия #{session_id}, сообщений в контексте: {usage.messages}",
+        f"[{'█' * filled}{'░' * (20 - filled)}] ~{_number(usage.total)} из "
+        f"{_number(usage.limit)} токенов ({percent:.0f}%)",
+        f"  системный промпт и инструменты: ~{_number(usage.base)}",
+        f"  диалог: ~{_number(max(usage.total - usage.base, 0))}",
+        f"Автосжатие после ~{_number(usage.trigger)}, "
+        f"до него ~{_number(max(usage.trigger - usage.total, 0))}",
+        f"Сводка более ранних реплик: {'есть' if usage.summarized else 'нет'}",
+        "Числа — оценка по длине текста.",
+    ]
+    if usage.base >= usage.trigger:
+        lines.append("Внимание: окно мало даже для промпта и инструментов. "
+                     "Проверьте LLM_CONTEXT_TOKENS.")
+    return "\n".join(lines)
 
 
 def command_reply(conn, owner, text):
@@ -144,8 +170,38 @@ class ConversationService:
                 queue.finish(conn, job["id"], "Не удалось обработать сообщение.", "failed")
         return True
 
+    async def _context_command(self, job, command):
+        """Командам контекста нужен агент, а сжатию — ещё и запрос к модели вне транзакции."""
+        with self.db.transaction() as conn:
+            session_id = active_session(conn, self.owner)
+            history = load_history(conn, self.owner, session_id)
+        permissions = TaskPermissions(self.owner, job["id"], job["channel"])
+        try:
+            agent = self.agent_factory(self.db, self.owner, [], permissions)
+            agent.history[:] = history
+            if command == "/context":
+                reply, changed = context_report(session_id, agent.context_usage()), False
+            else:
+                if self.progress:
+                    self.progress.note("Сжимаю контекст")
+                result = await agent.compact()
+                changed = result is not None
+                reply = (f"Контекст сессии #{session_id} сжат: ~{_number(result.tokens_before)} → "
+                         f"~{_number(result.tokens_after)} токенов (только диалог)." if changed
+                         else "Сжимать нечего: сейчас это не уменьшит историю.")
+        finally:
+            permissions.close()
+        with self.db.transaction() as conn:
+            if changed:
+                save_history(conn, self.owner, session_id, agent.history)
+            queue.finish(conn, job["id"], reply)
+
     async def _run(self, job):
         text = job["input"]
+        words = text.split(maxsplit=1)
+        if words[0].lower() in CONTEXT_COMMANDS:
+            await self._context_command(job, words[0].lower())
+            return
         with self.db.transaction() as conn:
             if text.startswith("/"):
                 reply = command_reply(conn, self.owner, text)
