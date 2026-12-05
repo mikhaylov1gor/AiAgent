@@ -2,8 +2,8 @@
 
 Персональный ИИ-ассистент: ядро с инструментами и окном контекста, шлюз к LLM,
 песочница для shell-команд, память в SQLite, интерфейсы CLI и Telegram и набор
-скиллов — поиск в интернете, GitHub, напоминания, личный календарь Google и
-расписание ТГУ. Стандартная библиотека Python плюс Docker; из внешних пакетов
+скиллов — поиск в интернете, GitHub, напоминания, личный календарь Google,
+расписание ТГУ и умный дом Яндекса. Стандартная библиотека Python плюс Docker; из внешних пакетов
 нужны только `aiogram` для Telegram-интерфейса и сам LiteLLM внутри контейнера шлюза.
 
 ## Как устроен репозиторий
@@ -80,7 +80,7 @@ python -m interfaces.telegram.bot      # бот, нужен TELEGRAM_BOT_TOKEN
 - **Память**: `remember_fact`, `recall_facts`; контекст уплотняется автоматически
   при переполнении окна.
 - **Скиллы**: `web_search`, `fetch_url`, `github_*`, `create/list/cancel_reminder`,
-  `calendar_*`, `tsu_schedule`, `tsu_find_group` — инструкции для модели в
+  `calendar_*`, `tsu_schedule`, `tsu_find_group`, `smart_home_*` — инструкции для модели в
   `core/prompts/skills/<имя>/SKILL.md`.
 
 ## Тесты

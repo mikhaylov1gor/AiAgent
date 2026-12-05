@@ -26,9 +26,10 @@
 | Напоминания | `create_reminder`, `list_reminders`, `cancel_reminder` | `TELEGRAM_BOT_TOKEN?` | `python -m skills.reminders add "текст" --in-minutes 30` |
 | Календарь | `calendar_*` (5 шт.) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `python -m skills.calendar auth` |
 | Расписание ТГУ | `tsu_schedule`, `tsu_find_group` | `TSU_GROUP_ID` | `python -m skills.tsu_schedule schedule` |
+| Умный дом | `smart_home_*` (4 шт.) | `YANDEX_IOT_TOKEN?` | `python -m skills.smart_home devices` |
 
-`?` — необязательная переменная. Инструменты календаря не регистрируются, пока
-не задан `GOOGLE_CLIENT_ID`; остальные скиллы работают сразу.
+`?` — необязательная переменная. Инструменты календаря и умного дома не регистрируются,
+пока не заданы `GOOGLE_CLIENT_ID` и `YANDEX_IOT_TOKEN`; остальные скиллы работают сразу.
 
 ## Поиск в интернете
 
@@ -131,6 +132,37 @@ python -m skills.calendar create "Обед с Аней" --start 2026-12-09T13:00
 python -m skills.tsu_schedule find 862402        # id группы для .env
 python -m skills.tsu_schedule schedule           # текущая неделя вашей группы
 python -m skills.tsu_schedule schedule 2026-12-08 2026-12-14
+```
+
+## Умный дом Яндекса
+
+Пользовательский IoT API `https://api.iot.yandex.net/v1.0` (`/user/info`,
+`/devices/actions`, `/scenarios/{id}/actions`). Нужен OAuth-токен с правами
+`iot:view` и `iot:control`: устройство меняется по-настоящему, поэтому модели
+инструмент предписывает называть устройство и состояние до вызова.
+
+Инструменты: список устройств с комнатами, датчиками и состояниями; управление
+(вкл/выкл, яркость, температура и другие возможности); список сценариев и запуск
+сценария по имени.
+
+### Как получить YANDEX_IOT_TOKEN
+
+1. Создайте приложение на <https://oauth.yandex.ru/client/new>: платформа
+   **«Веб-сервисы»**, Redirect URI `https://oauth.yandex.ru/verification_code`.
+2. В доступах отметьте **«Умный дом»** (`iot:view`, `iot:control`) — доступны после
+   включения в [Дом с Алисой](https://dialogs.yandex.ru/developer/) хотя бы
+   тестового устройства.
+3. Впишите `YANDEX_CLIENT_ID=<client_id>` в `.env` и выполните
+   `python -m skills.smart_home auth --client-id <client_id>` — откроется страница
+   входа. Скопируйте `access_token` из адресной строки после подтверждения.
+4. Добавьте в `.env` строку `YANDEX_IOT_TOKEN=<токен>`. Готово — инструменты
+   появятся у агента при следующем запуске.
+
+```sh
+python -m skills.smart_home devices
+python -m skills.smart_home set "лампа" true
+python -m skills.smart_home set "лампа" 70 --capability brightness
+python -m skills.smart_home run "Вечерний свет"
 ```
 
 ## Тесты

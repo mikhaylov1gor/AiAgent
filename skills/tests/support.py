@@ -56,12 +56,13 @@ def api(*routes):
     return fetch, calls
 
 
-def execute(tools, name=None, **arguments):
+def execute(tools, tool_name=None, **arguments):
     """Выполнить инструмент через реестр: JSON разбирается, текст ошибки остаётся строкой.
 
     Первым аргументом — инструмент или список инструментов; для одиночного имя берётся из него.
+    Имя именно tool_name, чтобы не путаться с аргументами самого инструмента.
     """
     if isinstance(tools, Tool):
-        tools, name = [tools], tools.name
-    output = asyncio.run(ToolRegistry(tools).execute(name, arguments))
+        tools, tool_name = [tools], tools.name
+    output = asyncio.run(ToolRegistry(tools).execute(tool_name, arguments))
     return json.loads(output) if output.startswith(("{", "[")) else output
