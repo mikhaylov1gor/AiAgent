@@ -95,6 +95,10 @@ class ApprovalUI:
     def report(self, ok: bool, message: str) -> None:
         """Сообщить пользователю итог операции записи."""
 
+    def without_bypass(self) -> "ApprovalUI":
+        """Тот же канал, но с обязательным вопросом — для чужих задач из очереди."""
+        return self
+
 
 class ShellApproval:
     """Одноразовое одобрение конкретного запуска."""

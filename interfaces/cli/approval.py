@@ -41,11 +41,25 @@ def discard_typeahead():
 
 
 class TerminalApproval(ApprovalUI):
-    def __init__(self, interactive=None, flush=discard_typeahead):
+    def __init__(self, interactive=None, flush=discard_typeahead, before_output=None):
         self._interactive = interactive or (lambda: sys.stdin is not None and sys.stdin.isatty())
         self._flush = flush
+        self._before_output = before_output or (lambda: None)  # убрать строку состояния
+        # режим без вопросов о папках; включается только клавишей и нигде не сохраняется
+        self.bypass = False
+
+    def toggle_bypass(self):
+        self.bypass = not self.bypass
+
+    def without_bypass(self):
+        return TerminalApproval(self._interactive, self._flush, self._before_output)
 
     async def confirm_folder(self, request):
+        if self.bypass:
+            self._before_output()
+            kind = "чтение" if request.access == READ else "запись"
+            print(f"  ⏵⏵ bypass: без вопроса разрешено {kind}: {visible(str(request.folder))}")
+            return True
         lines = [f"  {_QUESTIONS[request.access]}", "", f"    {visible(str(request.folder))}", "",
                  f"    Первое действие: {visible(request.action)}"]
         if not request.folder_exists:
@@ -69,9 +83,11 @@ class TerminalApproval(ApprovalUI):
         return self._ask(lines, "Разрешить один запуск")
 
     def report(self, ok, message):
+        self._before_output()
         print(f"  {'✓' if ok else '✗'} {visible(message)}")
 
     def _ask(self, lines, allow):
+        self._before_output()
         print()
         print("\n".join(lines))
         print(f"\n    [1] {allow}\n    [2] Отказать\n")
