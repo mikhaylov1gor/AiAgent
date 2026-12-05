@@ -12,6 +12,7 @@ from core.tools import Tool, ToolRegistry, Workspace
 from core.tools.guarded import create_guarded_fs_tools
 from core.tools.shell import ShellTool
 from memory.long_term import clean_fact, recall
+from skills import create_skill_tools
 from shared.config import ROOT
 
 class InfraShell:
@@ -72,5 +73,7 @@ def build_agent(db, owner, pending, permissions=None, *, llm=None, workspace_roo
     tools.register(ReadSkillTool(skills))
     tools.register(RememberFact(pending))
     tools.register(RecallFacts(db, owner))
+    for tool in create_skill_tools(db, owner):  # search, GitHub, reminders, calendars
+        tools.register(tool)
     client = llm if llm is not None else GatewayClient()
     return Agent(client, tools, system_prompt=load_system_prompt(skills), compactor=Compactor(client))
