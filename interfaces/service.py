@@ -1,9 +1,12 @@
 """Both channels enqueue here. Only the owner lock holder invokes Agent.run()."""
 import asyncio
 import logging
+from contextlib import nullcontext
 from uuid import uuid4
 
 from core.llm import LLMError
+from core.permissions import TaskCancelled, TaskPermissions
+from interfaces import presence
 from interfaces.agent import build_agent
 from memory import queue
 from memory.long_term import recall, remember
@@ -53,25 +56,61 @@ def command_reply(conn, owner, text):
 
 
 class ConversationService:
-    def __init__(self, db, owner, agent_factory=build_agent):
+    def __init__(self, db, owner, agent_factory=build_agent, approval_ui=None,
+                 approval_channel="cli"):
         self.db = db
         self.owner = owner
         self.agent_factory = agent_factory
+        # Подтверждения показываются только задачам из approval_channel
+        self.approval_ui = approval_ui
+        self.approval_channel = approval_channel
+        self.instance = uuid4().hex
 
     async def submit(self, channel, text, request_id=None):
         text = text.strip()
         if not text:
             return "Введите сообщение."
-        job_id = queue.enqueue(self.db, self.owner, channel, request_id or uuid4().hex, text)
+        interactive = (self.approval_ui is not None and channel == self.approval_channel
+                       and request_id is None)
+        if interactive:  # пока процесс ждёт ответа, его задачу не заберёт другой
+            request_id = presence.request_id(self.instance, uuid4().hex)
+        with presence.hold(self.db, self.instance) if interactive else nullcontext():
+            job_id = queue.enqueue(self.db, self.owner, channel, request_id or uuid4().hex, text)
+            try:
+                return await self._wait(job_id)
+            except BaseException:
+                if interactive:
+                    self._cancel_pending(job_id)
+                raise
+
+    async def _wait(self, job_id):
         while True:
             reply = queue.result(self.db, self.owner, job_id)
             if reply is not None:
                 return reply
             with queue.worker_lock(self.db, self.owner) as acquired:
-                if acquired:
-                    await self._process_next()
+                if acquired and await self._process_next():
                     continue
             await asyncio.sleep(0.1)
+
+    def _cancel_pending(self, job_id):
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE ui_jobs SET status='failed', reply=? WHERE id=? AND status='pending'",
+                ("Задача отменена.", job_id),
+            )
+
+    def _belongs_to_live_process(self):
+        """Первая в очереди задача ждёт подтверждений в другом работающем процессе."""
+        with self.db.transaction() as conn:
+            head = conn.execute(
+                "SELECT request_id FROM ui_jobs WHERE owner=? AND status='pending' "
+                "ORDER BY id LIMIT 1", (self.owner,)
+            ).fetchone()
+        if head is None:
+            return False
+        instance = presence.instance_of(head["request_id"])
+        return instance not in (None, self.instance) and presence.alive(self.db, instance)
 
     async def resume(self):
         """Finish waiting work after startup, including items queued by another channel."""
@@ -81,11 +120,18 @@ class ConversationService:
                     pass
 
     async def _process_next(self):
+        if self._belongs_to_live_process():
+            return False
         job = queue.claim(self.db, self.owner)
         if job is None:
             return False
         try:
             await self._run(job)
+        except TaskCancelled:
+            with self.db.transaction() as conn:
+                queue.finish(conn, job["id"],
+                             "Задача отменена. Уже выполненные действия не откатываются.",
+                             "failed")
         except (LLMError, ValueError) as exc:
             with self.db.transaction() as conn:
                 queue.finish(conn, job["id"], str(exc), "failed")
@@ -106,9 +152,18 @@ class ConversationService:
             history = load_history(conn, self.owner, session_id)
 
         pending = []
-        agent = self.agent_factory(self.db, self.owner, pending)
-        agent.history[:] = history
-        reply = await agent.run(text)
+        ui = self.approval_ui if job["channel"] == self.approval_channel else None
+        permissions = TaskPermissions(self.owner, job["id"], job["channel"], ui, text)
+        try:
+            agent = self.agent_factory(self.db, self.owner, pending, permissions)
+            agent.history[:] = history
+            reply = await agent.run(text)
+        finally:
+            permissions.close()
+        if permissions.unsupported:  # отказ должен дойти до человека, а не только до модели
+            folders = "\n".join(str(folder) for folder in permissions.unsupported)
+            reply += ("\n\nДоступ к папкам вне рабочего каталога из этого канала пока не "
+                      f"поддерживается, запустите задачу в CLI:\n{folders}")
         with self.db.transaction() as conn:
             save_history(conn, self.owner, session_id, agent.history)
             for fact in pending:

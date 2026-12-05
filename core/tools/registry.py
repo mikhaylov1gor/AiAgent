@@ -9,7 +9,7 @@ import logging
 import re
 from typing import Any, Iterable
 
-from core.tools.base import Tool, ToolError
+from core.tools.base import StructuredToolError, Tool, ToolError
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,8 @@ class ToolRegistry:
                 result = await tool.execute(**kwargs)
             else:
                 result = await asyncio.to_thread(tool.execute, **kwargs)
+        except StructuredToolError as exc:
+            return str(exc)
         except ToolError as exc:
             return f"Error: {exc}"
         except Exception as exc:  # инструмент не должен ронять цикл агента

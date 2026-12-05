@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,11 @@ MAX_READ_CHARS = 30_000
 IGNORED_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".idea", ".pytest_cache"}
 
 
-def _is_protected(part: str) -> bool:
+def is_protected(part: str) -> bool:
     """Секреты и служебные файлы git недоступны модели."""
     name = part.lower()  # на macOS файловая система регистронезависима
+    if os.name == "nt":  # Windows отбрасывает точки и пробелы в конце, «:» — поток NTFS
+        name = name.split(":")[0].rstrip(". ")
     if name == ".env.example":
         return False
     return name == ".git" or name == ".env" or name.startswith(".env.")
@@ -40,12 +43,26 @@ class Workspace:
             raise ToolError(f"invalid path '{path}': {exc}") from exc
         if not target.is_relative_to(self.root):
             raise ToolError(f"path '{path}' is outside the workspace")
-        if any(_is_protected(part) for part in target.relative_to(self.root).parts):
+        if any(is_protected(part) for part in target.relative_to(self.root).parts):
             raise ToolError(f"access to '{path}' is forbidden")
         return target
 
     def relative(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
+
+    def hidden(self, path: Path) -> bool:
+        """Что не показывать при перечислении каталога."""
+        return False
+
+
+def _is_link(entry: "os.DirEntry[str]") -> bool:
+    """Симлинк или Windows junction: `is_symlink()` junction не распознаёт."""
+    if entry.is_symlink():
+        return True
+    if os.name != "nt":
+        return False
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _read_text(target: Path, path: str) -> str:
@@ -235,11 +252,13 @@ class ListDirTool(_FsTool):
 
         for entry in entries:
             is_dir = entry.is_dir(follow_symlinks=False)
-            if _is_protected(entry.name) or (is_dir and entry.name in IGNORED_DIRS):
+            if is_protected(entry.name) or (is_dir and entry.name in IGNORED_DIRS):
+                continue
+            if self.workspace.hidden(Path(entry.path)):
                 continue
             if len(lines) > self.max_entries:
                 return True
-            if entry.is_symlink():  # по симлинкам не ходим: циклы и выход из workspace
+            if _is_link(entry):  # по ссылкам не ходим: циклы и выход из дерева
                 lines.append(f"{indent}{entry.name}@")
             elif is_dir:
                 lines.append(f"{indent}{entry.name}/")
