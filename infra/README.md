@@ -20,14 +20,7 @@ python -m infra.sandbox.tool --timeout 1 'sleep 10'
 
 Каждый вызов создаёт одноразовый контейнер без внешней сети. Каталог `/workspace` доступен для записи и сохраняется между вызовами. Ответ содержит `stdout`, `stderr`, `exit_code`, `timed_out` и `truncated`. Лимит каждого потока — 8192 байта. По умолчанию тайм-аут команды — 30 секунд, максимум — 120. Истечение тайм-аута даёт код 124.
 
-Агент подключает shell через ядро: `interfaces/agent.py::build_agent` регистрирует
-`core.tools.shell.ShellTool` с адаптером `InfraShell`, который вызывает `run_approved`
-из `infra.sandbox.executor` (раздел ниже). Решение о запуске и одобрение пользователем —
-за ядром (`core/permissions.py`), за Infra — исполнение: на каждый вызов поднимается
-контейнер с монтированием запрошенного каталога в `/workspace` в режиме ro или rw
-(`SANDBOX_READ_ONLY` в docker-compose). `infra.sandbox.tool` остаётся CLI-обёрткой
-для ручных проверок; тесты исполнителя — `python -m unittest infra.sandbox.test_permissions`.
-Runner вшит в образ: после изменения `infra/sandbox/` пересоберите `docker compose build sandbox`.
+Штатный CLI (`python -m interfaces.cli.main`) регистрирует `core.tools.shell.ShellTool`. После проверки разрешений `interfaces.agent.InfraShell` вызывает `infra.sandbox.executor.run_approved`. Модуль `infra.sandbox.tool` предназначен для ручного запуска из терминала.
 
 ## Сквозная проверка
 
