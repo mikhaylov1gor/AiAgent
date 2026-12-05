@@ -47,8 +47,9 @@ python -m skills.web_search fetch "https://docs.python.org/3/library/unittest.ht
 
 REST API GitHub (`api.github.com`) с версионированными заголовками. Без
 `GITHUB_TOKEN` — чтение публичных репозиториев, лимит 60 запросов в час. Инструменты: поиск репозиториев, чтение файла или каталога,
-список коммитов, список issues, issue с комментариями и создание issue
-(только с токеном). Когда `repo` не указан, используется `GITHUB_DEFAULT_REPO`.
+список коммитов, список issues, issue с комментариями, создание issue, работа
+с pull request'ами (список, создание, мерж), создание ветки и коммит файла
+(запись — только с токеном). Когда `repo` не указан, используется `GITHUB_DEFAULT_REPO`.
 
 ```sh
 python -m skills.github search "litellm gateway"

@@ -133,6 +133,56 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(calls[1][4], {"title": "Skills", "head": "feature/skills",
                                        "base": "main", "body": "Text"})
 
+    def test_branch_commit_and_merge(self):
+        tools, calls = self.tools(
+            ("GET", "/repos/o/r", json_reply({"default_branch": "main"})),
+            ("GET", "/repos/o/r/git/ref/heads/main", json_reply({"object": {"sha": "abc1234"}})),
+            ("POST", "/repos/o/r/git/refs", json_reply({"object": {"sha": "def5678"}})),
+            ("GET", "/repos/o/r/contents/docs/notes.md", json_reply({"sha": "oldsha"})),
+            ("PUT", "/repos/o/r/contents/docs/notes.md",
+             json_reply({"content": {"path": "docs/notes.md"},
+                         "commit": {"sha": "c0ffee0deadbeef", "html_url": "https://github.com/o/r/commit/c0ffee0"}})),
+            ("PUT", "/repos/o/r/pulls/7/merge", json_reply({"merged": True, "sha": "deadbeefcafebabe"})),
+            token="tok",
+        )
+        made = execute(tools["github_create_branch"], name="feature/x")
+        self.assertEqual((made["branch"], made["from"], made["sha"]), ("feature/x", "main", "def5678"))
+        self.assertEqual(calls[2][4], {"ref": "refs/heads/feature/x", "sha": "abc1234"})
+        changed = execute(tools["github_commit_file"], path="/docs/notes.md", message="Update", content="Текст")
+        self.assertEqual((changed["commit"], changed["path"]), ("c0ffee0", "docs/notes.md"))
+        put = calls[5][4]
+        self.assertEqual(put["sha"], "oldsha")  # обновление: sha текущего файла
+        self.assertEqual(base64.b64decode(put["content"]).decode("utf-8"), "Текст")
+        merged = execute(tools["github_merge_pull_request"], number=7, method="squash")
+        self.assertEqual((merged["merged"], merged["sha"]), (True, "deadbee"))
+        self.assertEqual(calls[6][1], "/repos/o/r/pulls/7/merge")
+        self.assertEqual(calls[6][4], {"merge_method": "squash", "delete_branch": False})
+
+    def test_commit_creates_file_when_missing(self):
+        missing = http.HttpError(404, json.dumps({"message": "Not Found"}), "u")
+        tools, calls = self.tools(
+            ("GET", "/repos/o/r", json_reply({"default_branch": "main"})),
+            ("GET", "/repos/o/r/contents/new.md", missing),
+            ("PUT", "/repos/o/r/contents/new.md",
+             json_reply({"content": {"path": "new.md"},
+                         "commit": {"sha": "abc", "html_url": "https://github.com/o/r/commit/abc"}})),
+            token="tok",
+        )
+        made = execute(tools["github_commit_file"], path="new.md", message="Add", content="hi")
+        self.assertEqual(made["commit"], "abc")
+        self.assertNotIn("sha", calls[2][4])  # создание: без sha
+
+    def test_writes_require_token(self):
+        tools, calls = self.tools(token=None)
+        expected = (("github_create_branch", {"name": "x"}, "creating branches needs GITHUB_TOKEN"),
+                    ("github_commit_file", {"path": "a", "message": "m", "content": "c"},
+                     "committing files needs GITHUB_TOKEN"),
+                    ("github_merge_pull_request", {"number": 1}, "merging pull requests needs GITHUB_TOKEN"))
+        for name, kwargs, message in expected:
+            with self.subTest(name=name):
+                self.assertEqual(execute(tools[name], **kwargs), f"Error: {message}")
+        self.assertEqual(calls, [])
+
     def test_create_issue_needs_a_token(self):
         created = json_reply({"number": 9, "title": "New", "html_url": "https://github.com/o/r/issues/9"})
         tools, calls = self.tools(("POST", "/repos/o/r/issues", created))

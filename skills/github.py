@@ -319,8 +319,109 @@ class CreatePullRequest(_GitHubTool):
                 "head": head, "base": created["base"]["ref"]}
 
 
+class CreateBranch(_GitHubTool):
+    name = "github_create_branch"
+    description = ("Create a new branch from an existing one. Needs GITHUB_TOKEN; "
+                   "use it when preparing changes for a pull request.")
+    parameters = {
+        "type": "object",
+        "properties": {
+            "repo": REPO_PARAMETER,
+            "name": {"type": "string", "description": "New branch name, for example feature/my-fix"},
+            "from_branch": {"type": "string", "description": "Source branch; default is the "
+                                                             "repository's default branch"},
+        },
+        "required": ["name"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, name: str, from_branch: str | None = None, repo: str | None = None) -> dict[str, Any]:
+        if not self.client.token:
+            raise ToolError("creating branches needs GITHUB_TOKEN")
+        name = name.strip()
+        if not name or name.startswith("/") or name.endswith("/") or not re.fullmatch(r"[\w./-]+", name):
+            raise ToolError(f"branch name {name!r} is not valid")
+        repo = self.client.repo(repo)
+        if not from_branch:
+            from_branch = self.client.call("GET", f"/repos/{repo}")["default_branch"]
+        source = self.client.call("GET", f"/repos/{repo}/git/ref/heads/{quote(from_branch, safe='')}")
+        created = self.client.call("POST", f"/repos/{repo}/git/refs",
+                                   body={"ref": f"refs/heads/{name}", "sha": source["object"]["sha"]})
+        return {"branch": name, "from": from_branch, "sha": created["object"]["sha"][:7]}
+
+
+class CommitFile(_GitHubTool):
+    name = "github_commit_file"
+    description = ("Create or update a single text file on a branch with a commit. Needs GITHUB_TOKEN; "
+                   "binary files are not supported. The branch must already exist on GitHub.")
+    parameters = {
+        "type": "object",
+        "properties": {
+            "repo": REPO_PARAMETER,
+            "path": {"type": "string", "description": "File path from the repository root, for example docs/notes.md"},
+            "message": {"type": "string", "description": "Commit message"},
+            "content": {"type": "string", "description": "New file text (UTF-8)"},
+            "branch": {"type": "string", "description": "Target branch; default is the repository's default branch"},
+        },
+        "required": ["path", "message", "content"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, path: str, message: str, content: str, branch: str | None = None,
+                repo: str | None = None) -> dict[str, Any]:
+        if not self.client.token:
+            raise ToolError("committing files needs GITHUB_TOKEN")
+        path, message = path.strip().lstrip("/"), message.strip()
+        if not path or not message:
+            raise ToolError("path and message must not be empty")
+        repo = self.client.repo(repo)
+        if not branch:
+            branch = self.client.call("GET", f"/repos/{repo}")["default_branch"]
+        quoted = quote(path, safe="/")
+        try:  # обновление требует sha текущего файла; 404 — создаём новый
+            current = self.client.call("GET", f"/repos/{repo}/contents/{quoted}", params={"ref": branch})
+            existing_sha = current["sha"]
+        except ToolError:
+            existing_sha = None
+        body = {"message": message, "branch": branch,
+                "content": base64.b64encode(content.encode("utf-8")).decode("ascii")}
+        if existing_sha:
+            body["sha"] = existing_sha
+        changed = self.client.call("PUT", f"/repos/{repo}/contents/{quoted}", body=body)
+        return {"path": changed["content"]["path"], "branch": branch,
+                "commit": changed["commit"]["sha"][:7], "url": changed["commit"]["html_url"]}
+
+
+class MergePullRequest(_GitHubTool):
+    name = "github_merge_pull_request"
+    description = ("Merge a pull request. Needs GITHUB_TOKEN; use it only when the user asks to merge.")
+    parameters = {
+        "type": "object",
+        "properties": {
+            "repo": REPO_PARAMETER,
+            "number": {"type": "integer", "description": "Pull request number"},
+            "method": {"type": "string", "description": "merge, rebase or squash; default merge"},
+            "delete_branch": {"type": "boolean", "description": "Delete the head branch after merging"},
+        },
+        "required": ["number"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, number: int, method: str = "merge", delete_branch: bool = False,
+                repo: str | None = None) -> dict[str, Any]:
+        if not self.client.token:
+            raise ToolError("merging pull requests needs GITHUB_TOKEN")
+        if method not in ("merge", "rebase", "squash"):
+            raise ToolError("method must be merge, rebase or squash")
+        repo = self.client.repo(repo)
+        done = self.client.call("PUT", f"/repos/{repo}/pulls/{int(number)}/merge",
+                                body={"merge_method": method, "delete_branch": delete_branch is True})
+        return {"number": int(number), "merged": done.get("merged", True),
+                "sha": (done.get("sha") or "")[:7], "method": method}
+
+
 TOOLS = (SearchRepos, ReadFile, ListCommits, ListIssues, GetIssue, CreateIssue,
-         ListPullRequests, CreatePullRequest)
+         ListPullRequests, CreatePullRequest, CreateBranch, CommitFile, MergePullRequest)
 
 
 def create_github_tools(fetch: Callable = http.request) -> list[Tool]:
@@ -361,6 +462,21 @@ def main(argv: list[str] | None = None) -> None:
     create_pr.add_argument("head")
     create_pr.add_argument("--base")
     create_pr.add_argument("--body", default="")
+    branch = commands.add_parser("branch", help="создать ветку (нужен токен)")
+    branch.add_argument("name")
+    branch.add_argument("--from-branch", dest="from_branch")
+    branch.add_argument("repo", nargs="?")
+    commit = commands.add_parser("commit-file", help="создать/обновить файл с коммитом (нужен токен)")
+    commit.add_argument("path")
+    commit.add_argument("message")
+    commit.add_argument("--branch")
+    commit.add_argument("--file", required=True, help="локальный файл с новым содержимым")
+    commit.add_argument("repo", nargs="?")
+    merge = commands.add_parser("merge", help="смержить pull request (нужен токен)")
+    merge.add_argument("number", type=int)
+    merge.add_argument("--method", choices=["merge", "rebase", "squash"], default="merge")
+    merge.add_argument("--delete-branch", action="store_true")
+    merge.add_argument("repo", nargs="?")
     args = parser.parse_args(argv)
     tools = {tool.name.removeprefix("github_"): tool for tool in create_github_tools()}
     if args.command == "search":
@@ -377,6 +493,13 @@ def main(argv: list[str] | None = None) -> None:
         result = tools["list_pull_requests"].execute(args.repo, args.limit)
     elif args.command == "create-pr":
         result = tools["create_pull_request"].execute(args.title, args.head, args.base, args.body, args.repo)
+    elif args.command == "branch":
+        result = tools["create_branch"].execute(args.name, args.from_branch, args.repo)
+    elif args.command == "commit-file":
+        content = open(args.file, encoding="utf-8").read()
+        result = tools["commit_file"].execute(args.path, args.message, content, args.branch, args.repo)
+    elif args.command == "merge":
+        result = tools["merge_pull_request"].execute(args.number, args.method, args.delete_branch, args.repo)
     else:
         result = tools["create_issue"].execute(args.title, args.body, args.repo)
     print(json.dumps(result, ensure_ascii=False, indent=1))
