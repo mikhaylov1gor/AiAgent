@@ -3,17 +3,27 @@ import asyncio
 import json
 
 from core.llm import GatewayClient
-from core.tools import ToolRegistry
-from infra.sandbox.tool import ShellTool
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from interfaces.agent import build_agent
+from shared.db import Database
 
 
 async def main():
     client = GatewayClient()
-    tools = ToolRegistry([ShellTool()])
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        tools = build_agent(Database(root / "state.db"), "smoke", [], llm=client,
+                            workspace_root=root / "work").tools
+        await round_trip(client, tools)
+
+
+async def round_trip(client, tools):
     messages = [{"role": "user", "content":
                  "Use the shell tool once with Bash command 'printf infra-ok'. "
                  "Then reply with the command output."}]
-    first = await client.complete(messages, tools.schemas())
+    shell_schema = next(t for t in tools.schemas() if t["function"]["name"] == "shell")
+    first = await client.complete(messages, [shell_schema])
     messages.append(first.message)
     calls = first.message.get("tool_calls", [])
     if len(calls) != 1 or calls[0]["function"]["name"] != "shell":
