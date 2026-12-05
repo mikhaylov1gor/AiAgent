@@ -26,7 +26,7 @@
 | Напоминания | `create_reminder`, `list_reminders`, `cancel_reminder` | `TELEGRAM_BOT_TOKEN?` | `python -m skills.reminders add "текст" --in-minutes 30` |
 | Календарь | `calendar_*` (5 шт.) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `python -m skills.calendar auth` |
 | Расписание ТГУ | `tsu_schedule`, `tsu_find_group` | `TSU_GROUP_ID` | `python -m skills.tsu_schedule schedule` |
-| Умный дом | `smart_home_*` (4 шт.) | `YANDEX_IOT_TOKEN?` | `python -m skills.smart_home devices` |
+| Умный дом | `smart_home_*` (5 шт.) | `YANDEX_IOT_TOKEN?` | `python -m skills.smart_home devices` |
 
 `?` — необязательная переменная. Инструменты календаря и умного дома не регистрируются,
 пока не заданы `GOOGLE_CLIENT_ID` и `YANDEX_IOT_TOKEN`; остальные скиллы работают сразу.
@@ -142,8 +142,9 @@ python -m skills.tsu_schedule schedule 2026-12-08 2026-12-14
 инструмент предписывает называть устройство и состояние до вызова.
 
 Инструменты: список устройств с комнатами, датчиками и состояниями; управление
-(вкл/выкл, яркость, температура и другие возможности); список сценариев и запуск
-сценария по имени.
+отдельным устройством (вкл/выкл, яркость, температура и другие возможности);
+управление комнатой целиком — «включи свет на кухне» (фильтр по виду: свет,
+розетки и т.д.); список сценариев и запуск сценария по имени.
 
 ### Как получить YANDEX_IOT_TOKEN
 
@@ -161,6 +162,7 @@ python -m skills.tsu_schedule schedule 2026-12-08 2026-12-14
 ```sh
 python -m skills.smart_home devices
 python -m skills.smart_home set "лампа" true
+python -m skills.smart_home room "кухня" true --kind light
 python -m skills.smart_home set "лампа" 70 --capability brightness
 python -m skills.smart_home run "Вечерний свет"
 ```

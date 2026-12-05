@@ -136,6 +136,60 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(calls, [])  # в API не ходим
 
 
+class RoomControlTest(unittest.TestCase):
+    def test_kind_words(self):
+        self.assertEqual(s.resolve_kind("свет"), "light")
+        self.assertEqual(s.resolve_kind("Лампочка"), "light")
+        self.assertEqual(s.resolve_kind("light"), "light")
+        self.assertEqual(s.resolve_kind("devices.types.light"), "devices.types.light")
+
+    def test_room_not_found(self):
+        home, calls = fake_home({})
+        with self.assertRaisesRegex(ToolError, "room 'спальня' is not found"):
+            s.apply_room_action(home, HOME, "спальня", True)
+        self.assertEqual(calls, [])
+
+    def test_value_must_be_bool(self):
+        home, _ = fake_home({})
+        with self.assertRaisesRegex(ToolError, "must be true"):
+            s.apply_room_action(home, HOME, "кухня", 1)
+
+    def test_filters_by_room_and_kind(self):
+        home, calls = fake_home({("POST", "/devices/actions"): json_reply({"devices": [
+            {"id": "d2", "actions": [{"action_result": {"status": "DONE"}}]},
+            {"id": "d3", "actions": [{"action_result": {"status": "ERROR",
+                                                        "error_code": "DEVICE_OFFLINE"}}]},
+        ]})})
+        result = s.apply_room_action(home, HOME, "Гостиная", False, kind="свет")
+        body = calls[0][3]
+        self.assertEqual([item["id"] for item in body["devices"]], ["d2"])  # розетка не «свет»
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["switched"], [{"id": "d2", "name": "Лампа"}])
+        self.assertEqual(result["failed"][0]["error"], "DEVICE_OFFLINE")
+
+    def test_room_id_and_no_kind_means_everything_switchable(self):
+        home, calls = fake_home({("POST", "/devices/actions"): json_reply({"devices": [
+            {"id": "d3", "actions": [{"action_result": {"status": "DONE"}}]}]})})
+        result = s.apply_room_action(home, HOME, "r2", True)  # по id комнаты
+        self.assertEqual((result["room"], result["count"]), ("Кухня", 1))  # чайник офлайн-модели, но capable
+
+    def test_no_switchable_devices(self):
+        empty = {"status": "ok", "rooms": [{"id": "r9", "name": "Сарай", "devices": []}],
+                 "devices": [], "scenarios": []}
+        home, _ = fake_home({})
+        with self.assertRaisesRegex(ToolError, "no switchable devices"):
+            s.apply_room_action(home, empty, "Сарай", True)
+
+    def test_tool_roundtrip(self):
+        routes = {("GET", "/user/info"): json_reply(HOME),
+                  ("POST", "/devices/actions"): json_reply({"devices": [
+                      {"id": "d2", "actions": [{"action_result": {"status": "DONE"}}]}]})}
+        home, calls = fake_home(routes)
+        result = execute(s.SmartHomeControlRoom(home), room="гостиная", value=True, kind="light")
+        self.assertEqual((result["room"], result["count"]), ("Гостиная", 1))
+        self.assertEqual(calls[-1][1], s.API + "/devices/actions")
+
+
 class ScenariosTest(unittest.TestCase):
     def test_find_scenario(self):
         self.assertEqual(s.find_scenario(HOME, "вечерний")["id"], "s1")
@@ -190,8 +244,9 @@ class CreateToolsTest(unittest.TestCase):
 
     def test_four_tools_with_token(self):
         tools = s.create_smart_home_tools(s.SmartHome(token="TOKEN", fetch=lambda *a, **k: None))
-        self.assertEqual([tool.name for tool in tools], ["smart_home_devices", "smart_home_control",
-                                                         "smart_home_scenarios", "smart_home_run_scenario"])
+        self.assertEqual([tool.name for tool in tools],
+                         ["smart_home_devices", "smart_home_control", "smart_home_control_room",
+                          "smart_home_scenarios", "smart_home_run_scenario"])
 
     def test_token_from_settings(self):
         with patch("skills.smart_home.setting", return_value="FROM_ENV"):

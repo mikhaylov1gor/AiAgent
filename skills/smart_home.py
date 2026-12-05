@@ -20,6 +20,25 @@ from skills import cli, http
 API = "https://api.iot.yandex.net/v1.0"
 AUTHORIZE_URL = "https://oauth.yandex.ru/authorize"
 ON_OFF = "devices.capabilities.on_off"
+KIND_WORDS = {
+    "light": "light", "свет": "light", "лампа": "light", "лампочка": "light",
+    "люстра": "light", "светильник": "light", "светиться": "light",
+    "socket": "socket", "розетка": "socket",
+    "kettle": "kettle", "чайник": "kettle",
+    "vacuum": "vacuum", "пылесос": "vacuum",
+    "humidifier": "humidifier", "увлажнитель": "humidifier",
+    "tv": "tv", "телевизор": "tv",
+    "speaker": "speaker", "колонка": "speaker", "станция": "speaker",
+    "thermostat": "thermostat", "кондиционер": "thermostat", "обогреватель": "thermostat",
+    "curtain": "curtain", "шторы": "curtain",
+    "air_purifier": "air_purifier", "очиститель": "air_purifier",
+}
+
+
+def resolve_kind(kind: str | None) -> str:
+    """Слово владельца или модели -> ключевое слово типа устройства (devices.types.<слово>)."""
+    word = " ".join(str(kind or "").split()).casefold()
+    return KIND_WORDS.get(word, word)
 
 
 def describe_error(exc: http.HttpError) -> str:
@@ -108,7 +127,7 @@ def find_device(home: dict, query: str) -> dict:
                or query in device.get("name", "").casefold()
                or any(query in alias.casefold() for alias in device.get("aliases", []))]
     if not matches:
-        raise ToolError(f"device {query!r} is not found; see smart_home_devices for the list")
+        raise ToolError(f"device {query!r} is not found; see smart_home_devices for the list; to switch everything in a room use smart_home_control_room")
     if len(matches) > 1:
         offered = ", ".join(f"{m.get('name', '')} ({m['id']})" for m in matches)
         raise ToolError(f"several devices match {query!r}: {offered}")
@@ -212,6 +231,75 @@ class SmartHomeControl(Tool):
         return apply_action(self.home, found, capability, value)
 
 
+def apply_room_action(home: SmartHome, home_data: dict, room_query: str,
+                      value: bool, kind: str | None = None) -> dict:
+    """Включить/выключить все подходящие устройства комнаты одним пакетным запросом."""
+    room_cf = " ".join(str(room_query or "").split()).casefold()
+    if not room_cf:
+        raise ToolError("pass the room name, for example 'кухня'")
+    if not isinstance(value, bool):
+        raise ToolError("value must be true (on) or false (off) for a whole room")
+    room = next((r for r in home_data.get("rooms", [])
+                 if room_cf == r.get("id") or room_cf in r.get("name", "").casefold()), None)
+    if room is None:
+        offered = ", ".join(r.get("name", "") for r in home_data.get("rooms", []))
+        raise ToolError(f"room {room_query!r} is not found (rooms: {offered})")
+    keyword = resolve_kind(kind)
+    chosen = []
+    for device in home_data.get("devices", []):
+        if device.get("room") != room.get("id"):
+            continue
+        if keyword and keyword not in device.get("type", ""):
+            continue
+        if any(c.get("type") == ON_OFF for c in device.get("capabilities", [])):
+            chosen.append(device)
+    if not chosen:
+        note = f" matching {kind!r}" if kind else ""
+        raise ToolError(f"no switchable devices found in room {room.get('name', '')!r}{note}")
+    body = {"devices": [{"id": d["id"], "actions": [
+        {"type": ON_OFF, "state": {"instance": "on", "value": value}}]} for d in chosen]}
+    answer = home.post("/devices/actions", body)
+    names = {d["id"]: d.get("name", "") for d in chosen}
+    switched, failed = [], []
+    for entry in answer.get("devices", []):
+        for action in entry.get("actions", []):
+            outcome = action.get("action_result") or {"status": "DONE"}
+            item = {"id": entry["id"], "name": names.get(entry["id"], "")}
+            if outcome.get("status") == "DONE":
+                switched.append(item)
+            else:
+                item["error"] = outcome.get("error_message") or outcome.get("error_code") or "unknown"
+                failed.append(item)
+    return {"room": room.get("name", ""), "on": value, "count": len(switched),
+            "switched": switched, "failed": failed}
+
+
+class SmartHomeControlRoom(Tool):
+    name = "smart_home_control_room"
+    parameters = {
+        "type": "object",
+        "properties": {
+            "room": {"type": "string", "description": "Room name, for example 'кухня'"},
+            "value": {"type": "boolean", "description": "true to switch on, false to switch off"},
+            "kind": {"type": "string", "description": "Optional device kind: light, socket, kettle, "
+                                                     "vacuum, humidifier, tv, speaker; "
+                                                     "default is everything switchable in the room"},
+        },
+        "required": ["room", "value"],
+        "additionalProperties": False,
+    }
+
+    def __init__(self, home: SmartHome) -> None:
+        self.home = home
+        self.description = ("Switch a whole room on or off in the user's Yandex Smart Home — "
+                            "use this for phrases like 'включи свет на кухне' "
+                            "(room='кухня', kind='light'). This changes the real home: "
+                            "say what you are switching and ask the owner first if ambiguous.")
+
+    def execute(self, room: str, value: bool, kind: str | None = None) -> dict:
+        return apply_room_action(self.home, self.home.get("/user/info"), room, value, kind)
+
+
 class SmartHomeScenarios(Tool):
     name = "smart_home_scenarios"
     description = "List the user's Yandex Smart Home scenarios (ready-made automations)."
@@ -246,7 +334,8 @@ class SmartHomeRunScenario(Tool):
         return {"id": scenario["id"], "name": scenario["name"], "started": True}
 
 
-TOOLS = (SmartHomeDevices, SmartHomeControl, SmartHomeScenarios, SmartHomeRunScenario)
+TOOLS = (SmartHomeDevices, SmartHomeControl, SmartHomeControlRoom,
+         SmartHomeScenarios, SmartHomeRunScenario)
 
 
 def create_smart_home_tools(home: SmartHome | None = None) -> list[Tool]:
@@ -265,6 +354,10 @@ def main(argv: list[str] | None = None) -> None:
                       help="client_id приложения на oauth.yandex.ru (или YANDEX_CLIENT_ID в .env)")
     commands.add_parser("devices", help="список устройств и сенсоров")
     commands.add_parser("scenarios", help="список сценариев")
+    room = commands.add_parser("room", help="включить/выключить все устройства комнаты")
+    room.add_argument("room")
+    room.add_argument("value", choices=["true", "false"])
+    room.add_argument("--kind", help="light, socket, kettle и другие")
     run = commands.add_parser("run", help="запустить сценарий")
     run.add_argument("name")
     control = commands.add_parser("set", help="изменить состояние устройства")
@@ -284,6 +377,8 @@ def main(argv: list[str] | None = None) -> None:
         result = SmartHomeDevices(home).execute()
     elif args.command == "scenarios":
         result = SmartHomeScenarios(home).execute()
+    elif args.command == "room":
+        result = SmartHomeControlRoom(home).execute(args.room, args.value == "true", args.kind)
     elif args.command == "run":
         result = SmartHomeRunScenario(home).execute(args.name)
     else:
