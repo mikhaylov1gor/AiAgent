@@ -263,7 +263,8 @@ class SinkTest(unittest.TestCase):
 
 class WindowsToastTest(unittest.TestCase):
     def test_show_encodes_script_and_escapes_xml(self):
-        with patch("skills.reminders.subprocess.run") as run:
+        done = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+        with patch("skills.reminders.subprocess.run", return_value=done) as run:
             r.WindowsToastSink._show("Позвонить <маме> & 'выйти'")
             args = run.call_args[0][0]
             self.assertEqual(args[:3], ["powershell", "-NoProfile", "-NonInteractive"])
@@ -271,9 +272,16 @@ class WindowsToastTest(unittest.TestCase):
             self.assertIn("ToastText02", script)
             self.assertIn("Позвонить &lt;маме&gt; &amp; &apos;выйти&apos;", script)
 
-    def test_failure_is_silent(self):
-        with patch("skills.reminders.subprocess.run", side_effect=OSError("no powershell")):
-            r.WindowsToastSink._show("x")  # не бросает: консоль уже получила сообщение
+    def test_failure_raises_delivery_error(self):
+        done = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"boom")
+        with patch("skills.reminders.subprocess.run", return_value=done):
+            with self.assertRaisesRegex(ToolError, "boom"):
+                r.WindowsToastSink._show("x")  # недоставка: планировщик вернёт в очередь
+
+    def test_success_is_quiet(self):
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("skills.reminders.subprocess.run", return_value=done):
+            r.WindowsToastSink._show("x")  # не бросает
 
 
 class ToolsTest(unittest.TestCase):
@@ -292,6 +300,11 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(execute(self.tools, "list_reminders"), [])
         self.assertEqual(execute(self.tools, "list_reminders", include_done=True)[0]["status"], "cancelled")
 
+    def test_seconds_delay(self):
+        made = execute(self.tools, "create_reminder", text="Через полминуты", in_seconds=30)
+        self.assertEqual(made["status"], "pending")
+        # нет ошибок на кириллице и на самой идее секунд
+
     def test_repeat_started_from_a_past_moment(self):
         past = (r.local(r.utcnow()) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")
         made = execute(self.tools, "create_reminder", text="Будни", at=past, every="day", weekdays=[1, 2, 3, 4, 5])
@@ -307,7 +320,10 @@ class ToolsTest(unittest.TestCase):
             ({"text": "x", "at": "2026-13-40T10:00"}, "cannot parse"),
             ({"text": "x", "in_minutes": 0}, "between 1 and 525600"),
             ({"text": "x", "in_minutes": True}, "must be of type integer"),  # bool отсекает реестр
-            ({"text": "x", "in_minutes": 5, "at": "2099-01-01T10:00"}, "either at or in_minutes"),
+            ({"text": "x", "in_minutes": 5, "at": "2099-01-01T10:00"}, "only one of"),
+            ({"text": "x", "in_seconds": 30, "in_minutes": 5}, "only one of"),
+            ({"text": "x", "in_seconds": 0}, "between 1 and 86400"),
+            ({"text": "x", "in_seconds": True}, "must be of type integer"),
             ({"text": "x", "at": "2099-01-01T10:00", "every": "год"}, "one of"),
             ({"text": "x", "at": "2099-01-01T10:00", "every": "day", "weekdays": [0, 9]}, "1..7"),
             ({"text": "x", "at": "2099-01-01T10:00", "every": "week", "weekdays": [1]}, "1..7"),

@@ -63,18 +63,22 @@ python -m skills.github issue 3
 день в 9:00» — `--every day --weekdays 1,2,3,4,5 --until 2027-01-31`).
 
 Доставкой занимается `ReminderScheduler` — фоновая задача, которая раз в 30 секунд
-забирает наступившие напоминания. Он запускается внутри CLI и Telegram-бота;
+забирает наступившие напоминания (раз в 5 секунд). Он запускается внутри CLI и Telegram-бота;
 атомарный «забор» из базы не даёт отправить одно напоминание дважды, даже если
 запущены оба интерфейса. Куда доставлять: в Telegram, если заданы
-`TELEGRAM_BOT_TOKEN` и числовой `ASSISTANT_OWNER_ID`; на Windows — всплывающее
-уведомление (toast) плюс консоль; на остальных системах — консоль CLI.
-Тост показывается штатным центром уведомлений через PowerShell (WinRT), без pip.
-Пропущенные, пока всё было выключено, приходят при следующем запуске с пометкой.
-Ограничение: напоминание сработает только пока запущен CLI или бот — отдельной
-службы в фоне нет.
+`TELEGRAM_BOT_TOKEN` и числовой `ASSISTANT_OWNER_ID`; на Windows — только
+всплывающее уведомление (toast), на остальных системах — консоль CLI. Тост
+показывается штатным центром уведомлений через PowerShell (WinRT), без pip.
+Пропущенные приходят при ближайшей проверке с пометкой.
+
+Служба планировщика Windows: `python -m skills.reminders service --install`
+создаёт задачу `AiAgentReminders`, которая раз в минуту запускает проверку
+(`check`) без окна через pythonw — напоминания приходят даже при закрытом CLI.
+`service --uninstall` удаляет задачу.
 
 ```sh
 python -m skills.reminders add "позвонить в деканат" --at "2026-12-08T10:00"
+python -m skills.reminders add "выключить чайник" --in-seconds 90
 python -m skills.reminders add "таблетки" --at 09:00 --every day --until 2027-01-31
 python -m skills.reminders list --all
 python -m skills.reminders cancel 3

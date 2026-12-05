@@ -28,7 +28,7 @@ from skills import cli, http
 
 logger = logging.getLogger(__name__)
 
-INTERVAL_SECONDS = 30
+INTERVAL_SECONDS = 5
 STALE_CLAIM_SECONDS = 300  # заявка старше этого срока считается брошенной
 MISSED_MINUTES = 60  # позже этого срока напоминание помечается как пропущенное
 MAX_ATTEMPTS = 5
@@ -246,16 +246,15 @@ class ConsoleSink:
 
 
 class WindowsToastSink:
-    """Всплывающее уведомление Windows (toast) через PowerShell, плюс печать в консоль.
+    """Всплывающее уведомление Windows (toast) через PowerShell — без печати в консоль.
 
-    Показывает только пока процесс жив: планировщик работает внутри CLI или бота.
-    Неудачный показ не проваливает доставку — консольный вывод уже произошёл.
+    Работает и внутри CLI/бота, и в задаче планировщика Windows. Неудачный показ —
+    недоставленное напоминание: планировщик вернёт его в очередь и повторит.
     """
 
     APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
 
     async def __call__(self, message: str) -> None:
-        print(f"\n[Напоминание] {message}", flush=True)
         await asyncio.to_thread(self._show, message)
 
     @staticmethod
@@ -277,10 +276,13 @@ class WindowsToastSink:
                 "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
                 f"'{WindowsToastSink.APP_ID}').Show($toast)")
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                           capture_output=True, timeout=20)
-        except Exception as exc:  # тост не показался — напоминание всё равно доставлено в консоль
-            logger.warning("Windows toast was not shown: %s", exc)
+            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                                  capture_output=True, timeout=20)
+            if done.returncode:
+                detail = done.stderr.decode("cp1251", "replace").strip()[-300:] or f"exit code {done.returncode}"
+                raise ToolError(f"Windows toast failed: {detail}")
+        except subprocess.TimeoutExpired as exc:
+            raise ToolError("Windows toast timed out") from exc
 
 
 class TelegramSink:
@@ -370,6 +372,16 @@ def start_reminders(db, owner: str) -> ReminderScheduler:
 TASK_NAME = "AiAgentReminders"
 
 
+def _console_text(data: bytes) -> str:
+    """Вывод консольных утилит Windows: пробуем utf-8, затем OEM-кодировку."""
+    for encoding in ("utf-8", "cp866", "cp1251"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", "replace")
+
+
 def _launcher_path() -> Path:
     """cmd-файл, который задача планировщика запускает каждую минуту."""
     return ROOT / "docker-data" / "reminders-task.cmd"
@@ -389,9 +401,9 @@ def install_windows_task() -> str:
                         f'"{python}" -m skills.reminders check' + crlf, encoding="utf-8")
     done = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK_NAME,
                            "/SC", "MINUTE", "/MO", "1", "/TR", str(launcher)],
-                          capture_output=True, text=True)
+                          capture_output=True)
     if done.returncode:
-        raise ToolError(f"schtasks failed: {done.stderr.strip() or done.stdout.strip()}")
+        raise ToolError("schtasks failed: " + _console_text(done.stderr or done.stdout).strip()[-300:])
     return ("Задача '" + TASK_NAME + "' создана: напоминания проверяются каждую минуту, "
             "даже когда CLI закрыт.")
 
@@ -400,9 +412,9 @@ def uninstall_windows_task() -> str:
     if not is_windows():
         raise ToolError("the scheduler task is Windows-only")
     done = subprocess.run(["schtasks", "/Delete", "/F", "/TN", TASK_NAME],
-                          capture_output=True, text=True)
+                          capture_output=True)
     if done.returncode:
-        raise ToolError(f"schtasks failed: {done.stderr.strip() or done.stdout.strip()}")
+        raise ToolError("schtasks failed: " + _console_text(done.stderr or done.stdout).strip()[-300:])
     return f"Задача '{TASK_NAME}' удалена."
 
 
@@ -422,6 +434,8 @@ class CreateReminder(Tool):
             "at": {"type": "string", "description": "Local time in ISO format, for example 2026-12-06T18:00. "
                                                     "A date alone means 09:00; a time alone means the next such time"},
             "in_minutes": {"type": "integer", "description": "Instead of at: delay in minutes"},
+            "in_seconds": {"type": "integer", "description": "Instead of at: delay in seconds, "
+                                                             "for example 30"},
             "every": {"type": "string", "description": f"Repeat: {', '.join(REPEATS)}; the time comes from at"},
             "weekdays": {"type": "array", "items": {"type": "integer"},
                          "description": "With every=day: ISO weekdays, 1 is Monday, 7 is Sunday"},
@@ -441,12 +455,13 @@ class CreateReminder(Tool):
         )
 
     def execute(self, text: str, at: str | None = None, in_minutes: int | None = None,
-                every: str | None = None, weekdays: list[int] | None = None, until: str | None = None):
+                in_seconds: int | None = None, every: str | None = None,
+                weekdays: list[int] | None = None, until: str | None = None):
         text = " ".join(str(text).split())
         if not text or len(text) > 500:
             raise ToolError("text must be 1 to 500 characters long")
-        if at and in_minutes is not None:
-            raise ToolError("pass either at or in_minutes, not both")
+        if sum(given is not None for given in (at, in_minutes, in_seconds)) > 1:
+            raise ToolError("pass only one of at, in_minutes, in_seconds")
         try:
             last = date.fromisoformat(until) if until else None
         except ValueError:
@@ -457,6 +472,10 @@ class CreateReminder(Tool):
             if type(in_minutes) is not int or not 1 <= in_minutes <= 525_600:
                 raise ToolError("in_minutes must be between 1 and 525600")
             moment = now + timedelta(minutes=in_minutes)
+        elif in_seconds is not None:
+            if type(in_seconds) is not int or not 1 <= in_seconds <= 86_400:
+                raise ToolError("in_seconds must be between 1 and 86400")
+            moment = now + timedelta(seconds=in_seconds)
         else:
             moment = parse_moment(at, now)
         if every:
@@ -525,6 +544,7 @@ def main(argv: list[str] | None = None) -> None:
     new.add_argument("text")
     new.add_argument("--at", help="дата и время, только дата (09:00) или только время")
     new.add_argument("--in-minutes", type=int, dest="in_minutes")
+    new.add_argument("--in-seconds", type=int, dest="in_seconds")
     new.add_argument("--every", choices=REPEATS)
     new.add_argument("--weekdays", help="дни недели через запятую, 1 — понедельник")
     new.add_argument("--until")
@@ -552,7 +572,8 @@ def main(argv: list[str] | None = None) -> None:
         days = _weekdays([int(day) for day in args.weekdays.split(",")]) if args.weekdays else None
         if args.weekdays and days is None:
             raise SystemExit("weekdays must be numbers from 1 to 7")
-        result = tools["create_reminder"].execute(args.text, args.at, args.in_minutes, args.every, days, args.until)
+        result = tools["create_reminder"].execute(args.text, args.at, args.in_minutes,
+                                                   args.in_seconds, args.every, days, args.until)
     elif args.command == "list":
         result = tools["list_reminders"].execute(args.all)
     else:
