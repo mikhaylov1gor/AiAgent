@@ -1,18 +1,41 @@
 """Run with python -m interfaces.cli.main."""
 import asyncio
+import os
 
+from interfaces.cli import line
 from interfaces.cli.approval import TerminalApproval
 from interfaces.service import ConversationService
 from shared.config import database_path, owner_id
 from shared.db import Database
 
 
-async def chat(service):
+PROMPT = "Вы: "
+BYPASS_BADGE = "⏵⏵ BYPASS "
+
+
+def prompt_label(bypass):
+    """(видимый текст, текст с цветом) для строки ввода."""
+    if not bypass:
+        return PROMPT, PROMPT
+    badge = BYPASS_BADGE
+    if "NO_COLOR" not in os.environ:
+        badge = f"\x1b[1;37;41m{BYPASS_BADGE.rstrip()}\x1b[0m "
+    return BYPASS_BADGE + PROMPT, badge + PROMPT
+
+
+def mode_reader(approval):
+    """Строка ввода, в которой Shift+Tab переключает режим подтверждений."""
+    return lambda: line.read_line(lambda: prompt_label(approval.bypass), approval.toggle_bypass)
+
+
+async def chat(service, read=None):
     await service.resume()
     print("Персональный ассистент. /help — команды, /exit — выход.")
+    if read is not None:
+        print("Shift+Tab — режим bypass: доступ к папкам без вопросов. Shell всегда спрашивает.")
     while True:
         try:
-            text = input("Вы: ").strip()
+            text = (read() if read else input(PROMPT)).strip()
         except EOFError:
             break
         if text in ("/exit", "/quit"):
@@ -23,9 +46,9 @@ async def chat(service):
 
 def main():
     try:
-        service = ConversationService(Database(database_path()), owner_id(),
-                                      approval_ui=TerminalApproval())
-        asyncio.run(chat(service))
+        approval = TerminalApproval()
+        service = ConversationService(Database(database_path()), owner_id(), approval_ui=approval)
+        asyncio.run(chat(service, mode_reader(approval) if line.available() else None))
     except KeyboardInterrupt:
         pass
 

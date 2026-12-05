@@ -44,8 +44,20 @@ class TerminalApproval(ApprovalUI):
     def __init__(self, interactive=None, flush=discard_typeahead):
         self._interactive = interactive or (lambda: sys.stdin is not None and sys.stdin.isatty())
         self._flush = flush
+        # режим без вопросов о папках; включается только клавишей и нигде не сохраняется
+        self.bypass = False
+
+    def toggle_bypass(self):
+        self.bypass = not self.bypass
+
+    def without_bypass(self):
+        return TerminalApproval(self._interactive, self._flush)
 
     async def confirm_folder(self, request):
+        if self.bypass:
+            kind = "чтение" if request.access == READ else "запись"
+            print(f"  ⏵⏵ bypass: без вопроса разрешено {kind}: {visible(str(request.folder))}")
+            return True
         lines = [f"  {_QUESTIONS[request.access]}", "", f"    {visible(str(request.folder))}", "",
                  f"    Первое действие: {visible(request.action)}"]
         if not request.folder_exists:

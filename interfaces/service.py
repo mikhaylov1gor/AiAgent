@@ -153,6 +153,8 @@ class ConversationService:
 
         pending = []
         ui = self.approval_ui if job["channel"] == self.approval_channel else None
+        if ui is not None and presence.instance_of(job["request_id"]) != self.instance:
+            ui = ui.without_bypass()  # задачу из очереди этот пользователь сейчас не вводил
         permissions = TaskPermissions(self.owner, job["id"], job["channel"], ui, text)
         try:
             agent = self.agent_factory(self.db, self.owner, pending, permissions)
