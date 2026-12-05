@@ -267,6 +267,8 @@ class WindowsToastSink:
             script = (
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
                 "ContentType = WindowsRuntime] | Out-Null\n"
+                "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, "
+                "ContentType = WindowsRuntime] | Out-Null\n"
                 "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
                 f"$xml.LoadXml('{xml}')\n"
                 "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml\n"
