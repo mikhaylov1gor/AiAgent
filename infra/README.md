@@ -20,7 +20,7 @@ python -m infra.sandbox.tool --timeout 1 'sleep 10'
 
 Каждый вызов создаёт одноразовый контейнер без внешней сети. Каталог `/workspace` доступен для записи и сохраняется между вызовами. Ответ содержит `stdout`, `stderr`, `exit_code`, `timed_out` и `truncated`. Лимит каждого потока — 8192 байта. По умолчанию тайм-аут команды — 30 секунд, максимум — 120. Истечение тайм-аута даёт код 124.
 
-Для подключения к существующему реестру команда Core может вызвать `tools.register(ShellTool())` из `infra.sandbox.tool`. Встроенный `core.cli` пока регистрирует только собственные инструменты. Файловым инструментам передайте тот же выделенный каталог через `--workspace`.
+Штатный CLI (`python -m interfaces.cli.main`) регистрирует `core.tools.shell.ShellTool`. После проверки разрешений `interfaces.agent.InfraShell` вызывает `infra.sandbox.executor.run_approved`. Модуль `infra.sandbox.tool` предназначен для ручного запуска из терминала.
 
 ## Сквозная проверка
 
