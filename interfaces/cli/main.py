@@ -1,6 +1,7 @@
 """Run with python -m interfaces.cli.main."""
 import asyncio
 
+from interfaces.cli.approval import TerminalApproval
 from interfaces.service import ConversationService
 from shared.config import database_path, owner_id
 from shared.db import Database
@@ -22,7 +23,9 @@ async def chat(service):
 
 def main():
     try:
-        asyncio.run(chat(ConversationService(Database(database_path()), owner_id())))
+        service = ConversationService(Database(database_path()), owner_id(),
+                                      approval_ui=TerminalApproval())
+        asyncio.run(chat(service))
     except KeyboardInterrupt:
         pass
 

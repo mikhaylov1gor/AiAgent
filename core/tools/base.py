@@ -10,6 +10,10 @@ class ToolError(Exception):
     """Ожидаемая ошибка инструмента. Её текст возвращается модели."""
 
 
+class StructuredToolError(ToolError):
+    """Ошибка, текст которой — готовый JSON: модель получает его без префикса."""
+
+
 class Tool(ABC):
     """Инструмент, доступный модели через tool calling.
 
