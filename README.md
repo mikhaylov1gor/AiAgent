@@ -73,8 +73,10 @@ python -m interfaces.telegram.bot      # бот, нужен TELEGRAM_BOT_TOKEN
 
 - **Файлы** (`core/`): `read_file`, `write_file`, `edit_file`, `list_dir` — работа
   только внутри каталога владельца в workspace.
-- **Shell** (`infra/`): `shell` — bash (или `pwsh`, PowerShell 7) в одноразовом
-  контейнере без сети; `/workspace` сохраняется между вызовами.
+- **Shell** (`core/tools/shell.py` + `infra/sandbox/`): `shell` — bash (или `pwsh`,
+  PowerShell 7) в одноразовом контейнере без сети. Команды вне своего workspace
+  модель помечает (`folder`, `changes_files`), и приложение спрашивает у владельца
+  подтверждение; каталог монтируется на каждый вызов в режиме ro/rw.
 - **Память**: `remember_fact`, `recall_facts`; контекст уплотняется автоматически
   при переполнении окна.
 - **Скиллы**: `web_search`, `fetch_url`, `github_*`, `create/list/cancel_reminder`,
@@ -86,7 +88,7 @@ python -m interfaces.telegram.bot      # бот, нужен TELEGRAM_BOT_TOKEN
 ```sh
 python -m unittest discover -s core/tests -t .
 python -m unittest discover -s interfaces/tests -t .
-python -m unittest discover -s infra/tests -t .
+python -m unittest infra.sandbox.test_permissions
 python -m unittest discover -s skills/tests -t .
 ```
 

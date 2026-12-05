@@ -20,19 +20,14 @@ python -m infra.sandbox.tool --timeout 1 'sleep 10'
 
 Каждый вызов создаёт одноразовый контейнер без внешней сети. Каталог `/workspace` доступен для записи и сохраняется между вызовами. Ответ содержит `stdout`, `stderr`, `exit_code`, `timed_out` и `truncated`. Лимит каждого потока — 8192 байта. По умолчанию тайм-аут команды — 30 секунд, максимум — 120. Истечение тайм-аута даёт код 124.
 
-Рабочий каталог можно ограничить папкой внутри `/workspace` — запрос передаёт поле `cwd`,
-runner проверяет, что путь не выходит за workspace, и запускает команду в нём:
-
-```sh
-python -m infra.sandbox.tool --cwd /workspace/<папка> 'ls'
-```
-
-Агент подключает `shell` сам: `interfaces/agent.py::build_agent` вызывает
-`shell_tool_for(workspace.root)` — если каталог файлов владельца лежит внутри
-песочницы, инструмент регистрируется с его `cwd`, и `shell` видит те же файлы,
-что `read_file`/`write_file` (вне песочницы инструмент не регистрируется).
-Runner вшит в образ: после изменения `infra/sandbox/` пересоберите
-`docker compose build sandbox`. Проверка регистрации — в `infra/tests/test_shell_tool.py`.
+Агент подключает shell через ядро: `interfaces/agent.py::build_agent` регистрирует
+`core.tools.shell.ShellTool` с адаптером `InfraShell`, который вызывает `run_approved`
+из `infra.sandbox.executor` (раздел ниже). Решение о запуске и одобрение пользователем —
+за ядром (`core/permissions.py`), за Infra — исполнение: на каждый вызов поднимается
+контейнер с монтированием запрошенного каталога в `/workspace` в режиме ro или rw
+(`SANDBOX_READ_ONLY` в docker-compose). `infra.sandbox.tool` остаётся CLI-обёрткой
+для ручных проверок; тесты исполнителя — `python -m unittest infra.sandbox.test_permissions`.
+Runner вшит в образ: после изменения `infra/sandbox/` пересоберите `docker compose build sandbox`.
 
 ## Сквозная проверка
 

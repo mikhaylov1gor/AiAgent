@@ -21,7 +21,7 @@
 # тесты (без сети, сервера не нужны)
 python -m unittest discover -s core/tests -t .
 python -m unittest discover -s interfaces/tests -t .
-python -m unittest discover -s infra/tests -t .
+python -m unittest infra.sandbox.test_permissions
 python -m unittest discover -s skills/tests -t .
 
 # инфраструктура
@@ -41,10 +41,12 @@ python -m skills.web_search search "запрос"
 - **Секреты** — только в `.env` (в `.gitignore`); образец переменных — `.env.example`.
   Не коммитьте ключи и не вставляйте их в код, тесты или документацию.
 - **Новый инструмент**: наследник `core.tools.base.Tool` (`name`, `description`,
-  `parameters` — JSON Schema, `execute`); ошибки — `ToolError`; реестр превращает их
-  в строку `Error: ...`, а не в исключение. Регистрация — в `build_agent`
-  (файловые и shell) или `create_skill_tools` (скиллы). Сетевые вызовы тестируйте
-  подменой транспорта (см. `skills/tests/support.py`).
+  `parameters` — JSON Schema, `execute`); ошибки — `ToolError` (готовый JSON —
+  `StructuredToolError`); реестр превращает их в строку `Error: ...`, а не в исключение.
+  Регистрация: shell и файлы с разрешениями — в `build_agent` (через
+  `AccessController`/`ShellExecutor`, см. `core/permissions.py`), скиллы — через
+  `create_skill_tools`. Сетевые вызовы тестируйте подменой транспорта
+  (см. `skills/tests/support.py`).
 - **Новый скилл**: модуль в `skills/`, инструменты через `create_skill_tools`,
   инструкция для модели — `core/prompts/skills/<имя>/SKILL.md`, раздел в
   `skills/README.md`, CLI-запуск `python -m skills.<модуль>` для проверки без модели.
