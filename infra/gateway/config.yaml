@@ -1,0 +1,10 @@
+model_list:
+  - model_name: default
+    litellm_params:
+      model: os.environ/GATEWAY_MODEL
+      api_key: os.environ/OPENAI_API_KEY
+
+litellm_settings:
+  callbacks: usage.handler
+  json_logs: true
+  turn_off_message_logging: true
