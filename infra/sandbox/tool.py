@@ -1,12 +1,9 @@
 """Core-compatible shell tool. The host only invokes Docker Compose."""
 import argparse
+import asyncio
 import json
-from pathlib import Path
-import subprocess
-
-from core.tools.base import Tool, ToolError
-
-ROOT = Path(__file__).resolve().parents[2]
+from core.tools.base import Tool
+from infra.sandbox.executor import _run
 
 
 class ShellTool(Tool):
@@ -24,21 +21,7 @@ class ShellTool(Tool):
     }
 
     def execute(self, command, shell="bash", timeout=30):
-        if shell not in ("bash", "pwsh") or type(timeout) is not int or not 1 <= timeout <= 120:
-            raise ToolError("Expected bash or pwsh and a timeout of 1–120 seconds")
-        request = json.dumps({"command": command, "shell": shell, "timeout": timeout})
-        try:
-            result = subprocess.run(
-                ["docker", "compose", "-f", str(ROOT / "docker-compose.yml"),
-                 "run", "--rm", "--no-deps", "-T", "sandbox"],
-                cwd=ROOT, input=request, capture_output=True, encoding="utf-8",
-                errors="replace", timeout=timeout + 90,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ToolError(f"Docker Compose unavailable: {exc}") from exc
-        if result.returncode:
-            raise ToolError(f"Sandbox failed: {result.stderr[-2000:]}")
-        return json.loads(result.stdout)
+        return asyncio.run(_run(None, "rw", shell, command, timeout))
 
 
 if __name__ == "__main__":
