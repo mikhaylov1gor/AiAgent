@@ -4,6 +4,7 @@ import os
 
 from interfaces.cli import line
 from interfaces.cli.approval import TerminalApproval
+from interfaces.cli.status import Status
 from interfaces.service import ConversationService
 from shared.config import database_path, owner_id
 from shared.db import Database
@@ -28,8 +29,10 @@ def mode_reader(approval):
     return lambda: line.read_line(lambda: prompt_label(approval.bypass), approval.toggle_bypass)
 
 
-async def chat(service, read=None):
-    await service.resume()
+async def chat(service, read=None, status=None):
+    status = status or Status()
+    async with status.working():
+        await service.resume()
     print("Персональный ассистент. /help — команды, /exit — выход.")
     if read is not None:
         print("Shift+Tab — режим bypass: доступ к папкам без вопросов. Shell всегда спрашивает.")
@@ -41,14 +44,19 @@ async def chat(service, read=None):
         if text in ("/exit", "/quit"):
             break
         if text:
-            print(await service.submit("cli", text))
+            async with status.working():
+                reply = await service.submit("cli", text)
+            print(reply)
 
 
 def main():
     try:
-        approval = TerminalApproval()
-        service = ConversationService(Database(database_path()), owner_id(), approval_ui=approval)
-        asyncio.run(chat(service, mode_reader(approval) if line.available() else None))
+        terminal = line.available()
+        status = Status(enabled=terminal)
+        approval = TerminalApproval(before_output=status.clear)
+        service = ConversationService(Database(database_path()), owner_id(), approval_ui=approval,
+                                      progress=status)
+        asyncio.run(chat(service, mode_reader(approval) if terminal else None, status))
     except KeyboardInterrupt:
         pass
 

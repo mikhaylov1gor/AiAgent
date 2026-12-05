@@ -1,14 +1,17 @@
 """Тестовая модель за HTTP для ручной проверки разрешений без ключа и платных запросов.
 
     python -m interfaces.tests.demo_gateway          # слушает 127.0.0.1:14555
+    python -m interfaces.tests.demo_gateway 14555 3  # отвечает с задержкой 3 секунды
 
 На реплику «Создай крестики-нолики в <папка>» модель вызывает два write_file.
 """
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT = 14555
+DELAY = 0.0  # имитация раздумий модели, секунды
 FILES = {
     "index.html": '<!doctype html>\n<div id="board"></div>\n<script src="game.js"></script>\n',
     "game.js": "// крестики-нолики\n",
@@ -40,6 +43,7 @@ def reply(messages):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        time.sleep(DELAY)
         message = {"role": "assistant", **reply(body["messages"])}
         data = json.dumps({"choices": [{"message": message}]}).encode()
         self.send_response(200)
@@ -54,6 +58,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else PORT
+    DELAY = float(sys.argv[2]) if len(sys.argv) > 2 else DELAY
     print(f"Тестовый шлюз: http://127.0.0.1:{port}/v1")
     try:
         HTTPServer(("127.0.0.1", port), Handler).serve_forever()

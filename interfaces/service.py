@@ -57,7 +57,7 @@ def command_reply(conn, owner, text):
 
 class ConversationService:
     def __init__(self, db, owner, agent_factory=build_agent, approval_ui=None,
-                 approval_channel="cli"):
+                 approval_channel="cli", progress=None):
         self.db = db
         self.owner = owner
         self.agent_factory = agent_factory
@@ -65,6 +65,7 @@ class ConversationService:
         self.approval_ui = approval_ui
         self.approval_channel = approval_channel
         self.instance = uuid4().hex
+        self.progress = progress  # необязательный индикатор работы: attach() и waiting()
 
     async def submit(self, channel, text, request_id=None):
         text = text.strip()
@@ -91,6 +92,8 @@ class ConversationService:
             with queue.worker_lock(self.db, self.owner) as acquired:
                 if acquired and await self._process_next():
                     continue
+            if self.progress and queue.result(self.db, self.owner, job_id) is None:
+                self.progress.waiting()
             await asyncio.sleep(0.1)
 
     def _cancel_pending(self, job_id):
@@ -159,6 +162,8 @@ class ConversationService:
         try:
             agent = self.agent_factory(self.db, self.owner, pending, permissions)
             agent.history[:] = history
+            if self.progress:
+                self.progress.attach(agent, job["channel"])
             reply = await agent.run(text)
         finally:
             permissions.close()
