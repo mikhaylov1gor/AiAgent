@@ -8,6 +8,7 @@ from interfaces.cli.status import Status
 from interfaces.service import ConversationService
 from shared.config import database_path, owner_id
 from shared.db import Database
+from skills.reminders import start_reminders
 
 
 PROMPT = "Вы: "
@@ -29,24 +30,38 @@ def mode_reader(approval):
     return lambda: line.read_line(lambda: prompt_label(approval.bypass), approval.toggle_bypass)
 
 
+def _clear_before(status, sink):
+    """Напоминание не должно печататься поверх строки состояния."""
+    async def deliver(message):
+        status.clear()
+        await sink(message)
+
+    return deliver
+
+
 async def chat(service, read=None, status=None):
     status = status or Status()
-    async with status.working():
-        await service.resume()
-    print("Персональный ассистент. /help — команды, /exit — выход.")
-    if read is not None:
-        print("Shift+Tab — режим bypass: доступ к папкам без вопросов. Shell всегда спрашивает.")
-    while True:
-        try:
-            text = (read() if read else input(PROMPT)).strip()
-        except EOFError:
-            break
-        if text in ("/exit", "/quit"):
-            break
-        if text:
-            async with status.working():
-                reply = await service.submit("cli", text)
-            print(reply)
+    scheduler = start_reminders(service.db, service.owner)
+    scheduler.sink = _clear_before(status, scheduler.sink)
+    try:
+        async with status.working():
+            await service.resume()
+        print("Персональный ассистент. /help — команды, /exit — выход.")
+        if read is not None:
+            print("Shift+Tab — режим bypass: доступ к папкам без вопросов. Shell всегда спрашивает.")
+        while True:
+            try:
+                text = (read() if read else input(PROMPT)).strip()
+            except EOFError:
+                break
+            if text in ("/exit", "/quit"):
+                break
+            if text:
+                async with status.working():
+                    reply = await service.submit("cli", text)
+                print(reply)
+    finally:
+        await scheduler.stop()
 
 
 def main():

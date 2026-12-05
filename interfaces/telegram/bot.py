@@ -5,6 +5,7 @@ import os
 from interfaces.service import ConversationService
 from shared.config import database_path, owner_id
 from shared.db import Database
+from skills.reminders import start_reminders
 
 
 def reply_chunks(text):
@@ -46,15 +47,19 @@ async def main():
         raise SystemExit("Задайте TELEGRAM_BOT_TOKEN и числовой ASSISTANT_OWNER_ID владельца.")
     service = ConversationService(Database(database_path()), owner)
     await service.resume()
+    scheduler = start_reminders(service.db, owner)
     dispatcher = Dispatcher()
 
     @dispatcher.message()
     async def on_message(message: Message):
         await handle_message(message, service)
 
-    async with Bot(token=token) as bot:
-        await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False,
-                                       allowed_updates=["message"])
+    try:
+        async with Bot(token=token) as bot:
+            await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False,
+                                           allowed_updates=["message"])
+    finally:
+        await scheduler.stop()
 
 
 if __name__ == "__main__":
