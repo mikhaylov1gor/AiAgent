@@ -3,6 +3,7 @@ import base64
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, time, timedelta, timezone
@@ -317,6 +318,63 @@ class ToolsTest(unittest.TestCase):
         for kwargs, message in cases:
             with self.subTest(kwargs=kwargs):  # реестр возвращает ошибку строкой, не бросает
                 self.assertRegex(execute(self.tools, "create_reminder", **kwargs), message)
+
+
+class CheckServiceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Database(Path(tmp.name) / "state.sqlite3")
+        self.patches = [patch("skills.reminders.Database", lambda path: self.db),
+                        patch("skills.reminders.database_path", return_value=Path("unused")),
+                        patch("skills.reminders.owner_id", return_value="42")]
+
+    def test_check_delivers_and_reschedules(self):
+        now = r.utcnow()
+        with self.db.transaction() as conn:
+            conn.executescript(r.SCHEMA)
+            once = r.add(conn, "42", "Раз", now - timedelta(seconds=10))
+            daily = r.add(conn, "42", "Повтор", now - timedelta(seconds=10), "day")
+        with contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            r.main(["check"])
+        with self.db.transaction() as conn:
+            self.assertEqual(r.one(conn, "42", once["id"])["status"], "done")
+            daily_row = r.one(conn, "42", daily["id"])
+            self.assertEqual(daily_row["status"], "pending")
+            self.assertGreater(datetime.fromisoformat(daily_row["due_at"]), r.utcnow())
+        # очередь пуста: второй check ничего не доставляет
+        with contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            out = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(out))
+            r.main(["check"])
+            self.assertIn("[]", out.getvalue())
+
+    def test_service_install_and_uninstall(self):
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("skills.reminders.subprocess.run", return_value=done) as run,              patch("skills.reminders.is_windows", return_value=True),              contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            r.main(["service", "--install"])
+            create = run.call_args[0][0]
+            self.assertEqual(create[4], r.TASK_NAME)
+            self.assertEqual(create[create.index("/SC"):create.index("/SC") + 2], ["/SC", "MINUTE"])
+            launcher = Path(create[create.index("/TR") + 1])
+            self.assertIn("skills.reminders check", launcher.read_text(encoding="utf-8"))
+            self.addCleanup(launcher.unlink, missing_ok=True)
+            r.main(["service", "--uninstall"])
+            self.assertEqual(run.call_args[0][0][:3], ["schtasks", "/Delete", "/F"])
+
+    def test_service_refused_off_windows(self):
+        with patch("skills.reminders.is_windows", return_value=False),              contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            with self.assertRaises(ToolError):
+                r.main(["service", "--install"])
 
 
 class CommandLineTest(unittest.TestCase):

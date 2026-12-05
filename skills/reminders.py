@@ -15,12 +15,14 @@ import json
 import logging
 import os
 import subprocess
+import sys
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 from typing import Any, Callable
 
 from core.tools.base import Tool, ToolError
-from shared.config import database_path, owner_id, setting
+from shared.config import ROOT, database_path, owner_id, setting
 from shared.db import Database
 from skills import cli, http
 
@@ -365,6 +367,45 @@ def start_reminders(db, owner: str) -> ReminderScheduler:
     return ReminderScheduler(db, owner).start()
 
 
+TASK_NAME = "AiAgentReminders"
+
+
+def _launcher_path() -> Path:
+    """cmd-файл, который задача планировщика запускает каждую минуту."""
+    return ROOT / "docker-data" / "reminders-task.cmd"
+
+
+def install_windows_task() -> str:
+    """Зарегистрировать задачу: раз в минуту запускать проверку напоминаний без окна."""
+    if not is_windows():
+        raise ToolError("the scheduler task is Windows-only")
+    python = Path(sys.executable).with_name("pythonw.exe")  # без консольного окна
+    if not python.exists():
+        python = Path(sys.executable)
+    crlf = chr(13) + chr(10)
+    launcher = _launcher_path()
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text("@echo off" + crlf + f'cd /d "{ROOT}"' + crlf +
+                        f'"{python}" -m skills.reminders check' + crlf, encoding="utf-8")
+    done = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK_NAME,
+                           "/SC", "MINUTE", "/MO", "1", "/TR", str(launcher)],
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise ToolError(f"schtasks failed: {done.stderr.strip() or done.stdout.strip()}")
+    return ("Задача '" + TASK_NAME + "' создана: напоминания проверяются каждую минуту, "
+            "даже когда CLI закрыт.")
+
+
+def uninstall_windows_task() -> str:
+    if not is_windows():
+        raise ToolError("the scheduler task is Windows-only")
+    done = subprocess.run(["schtasks", "/Delete", "/F", "/TN", TASK_NAME],
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise ToolError(f"schtasks failed: {done.stderr.strip() or done.stdout.strip()}")
+    return f"Задача '{TASK_NAME}' удалена."
+
+
 def _weekdays(value: Any) -> list[int] | None:
     """Дни недели повтора (1 — понедельник); None — некорректное значение."""
     if isinstance(value, list) and value and all(type(day) is int and 1 <= day <= 7 for day in value):
@@ -491,7 +532,21 @@ def main(argv: list[str] | None = None) -> None:
     show.add_argument("--all", action="store_true")
     remove = commands.add_parser("cancel", help="отменить напоминание")
     remove.add_argument("reminder_id", type=int)
+    commands.add_parser("check", help="разовая проверка наступивших напоминаний")
+    service = commands.add_parser("service", help="служба планировщика Windows")
+    service_group = service.add_mutually_exclusive_group(required=True)
+    service_group.add_argument("--install", action="store_true")
+    service_group.add_argument("--uninstall", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "check":
+        scheduler = ReminderScheduler(Database(database_path()), owner_id())
+        delivered = asyncio.run(scheduler.tick())
+        print(json.dumps({"delivered": delivered}, ensure_ascii=False, indent=1))
+        return
+    if args.command == "service":
+        result = install_windows_task() if args.install else uninstall_windows_task()
+        print(json.dumps({"result": result}, ensure_ascii=False, indent=1))
+        return
     tools = {tool.name: tool for tool in create_reminder_tools(Database(database_path()), owner_id())}
     if args.command == "add":
         days = _weekdays([int(day) for day in args.weekdays.split(",")]) if args.weekdays else None
