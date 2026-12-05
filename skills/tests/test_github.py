@@ -112,6 +112,27 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual((one["title"], one["labels"], one["body"]), ("Bug", ["bug"], "It breaks"))
         self.assertEqual(one["comments"], [{"author": "bob", "created": "2026-12-04", "body": "Same here"}] * 10)
 
+    def test_pull_requests(self):
+        pr = {"number": 7, "title": "Skills", "html_url": "https://github.com/o/r/pull/7", "draft": False,
+              "head": {"ref": "feature/skills"}, "base": {"ref": "main"}}
+        repo = {"default_branch": "main"}
+        tools, calls = self.tools(("GET", "/repos/o/r/pulls", json_reply([pr])))
+        listed = execute(tools["github_list_pull_requests"])
+        self.assertEqual(listed[0]["number"], 7)
+        self.assertEqual((listed[0]["head"], listed[0]["base"]), ("feature/skills", "main"))
+        self.assertEqual(calls[0][2], {"state": "open", "per_page": "10"})
+        tools, calls = self.tools(("POST", "/repos/o/r/pulls", json_reply(dict(pr, number=8))))
+        self.assertEqual(execute(tools["github_create_pull_request"], title="New", head="feature/x"),
+                         "Error: creating pull requests needs GITHUB_TOKEN")
+        self.assertEqual(calls, [])
+        tools, calls = self.tools(("GET", "/repos/o/r", json_reply(repo)),
+                                  ("POST", "/repos/o/r/pulls", json_reply(dict(pr, number=8))), token="tok")
+        made = execute(tools["github_create_pull_request"], title=" Skills ", head=" feature/skills ", body="Text")
+        self.assertEqual(made["number"], 8)
+        self.assertEqual(calls[0][1], "/repos/o/r")  # base не задан — смотрим ветку по умолчанию
+        self.assertEqual(calls[1][4], {"title": "Skills", "head": "feature/skills",
+                                       "base": "main", "body": "Text"})
+
     def test_create_issue_needs_a_token(self):
         created = json_reply({"number": 9, "title": "New", "html_url": "https://github.com/o/r/issues/9"})
         tools, calls = self.tools(("POST", "/repos/o/r/issues", created))

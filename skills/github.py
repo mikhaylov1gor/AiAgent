@@ -1,7 +1,7 @@
-"""GitHub через REST API: поиск репозиториев, файлы, коммиты и issues.
+"""GitHub через REST API: поиск репозиториев, файлы, коммиты, issues и pull request'ы.
 
 Токен GITHUB_TOKEN не обязателен: без него доступны только публичные данные
-и не более 60 запросов в час. Создание issue требует токен.
+и не более 60 запросов в час. Создание issue и pull request'а требует токен.
 """
 
 from __future__ import annotations
@@ -264,7 +264,63 @@ class CreateIssue(_GitHubTool):
         return {"number": created["number"], "title": created["title"], "url": created["html_url"]}
 
 
-TOOLS = (SearchRepos, ReadFile, ListCommits, ListIssues, GetIssue, CreateIssue)
+class ListPullRequests(_GitHubTool):
+    name = "github_list_pull_requests"
+    description = "List open pull requests of a repository."
+    parameters = {
+        "type": "object",
+        "properties": {
+            "repo": REPO_PARAMETER,
+            "limit": {"type": "integer", "description": "Maximum number of pull requests, 1 to 50"},
+        },
+        "additionalProperties": False,
+    }
+
+    def execute(self, repo: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 50)
+        data = self.client.call("GET", f"/repos/{self.client.repo(repo)}/pulls",
+                                params={"state": "open", "per_page": str(limit)})
+        return [{"number": item["number"], "title": item["title"],
+                 "head": item["head"]["ref"], "base": item["base"]["ref"],
+                 "draft": item.get("draft", False), "url": item["html_url"]}
+                for item in data]
+
+
+class CreatePullRequest(_GitHubTool):
+    name = "github_create_pull_request"
+    description = ("Create a pull request on the user's behalf. Needs GITHUB_TOKEN, and the head "
+                   "branch must already be pushed to GitHub; use it only when the user asks.")
+    parameters = {
+        "type": "object",
+        "properties": {
+            "repo": REPO_PARAMETER,
+            "title": {"type": "string", "description": "Pull request title"},
+            "head": {"type": "string", "description": "Branch with the changes, for example feature/ui"},
+            "base": {"type": "string", "description": "Target branch; default is the repository's default branch"},
+            "body": {"type": "string", "description": "Description in Markdown"},
+        },
+        "required": ["title", "head"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, title: str, head: str, base: str | None = None,
+                body: str = "", repo: str | None = None) -> dict[str, Any]:
+        title, head = title.strip(), head.strip()
+        if not title or not head:
+            raise ToolError("title and head must not be empty")
+        if not self.client.token:
+            raise ToolError("creating pull requests needs GITHUB_TOKEN")
+        repo = self.client.repo(repo)
+        if not base:
+            base = self.client.call("GET", f"/repos/{repo}")["default_branch"]
+        created = self.client.call("POST", f"/repos/{repo}/pulls",
+                                   body={"title": title[:256], "head": head, "base": base, "body": body})
+        return {"number": created["number"], "title": created["title"], "url": created["html_url"],
+                "head": head, "base": created["base"]["ref"]}
+
+
+TOOLS = (SearchRepos, ReadFile, ListCommits, ListIssues, GetIssue, CreateIssue,
+         ListPullRequests, CreatePullRequest)
 
 
 def create_github_tools(fetch: Callable = http.request) -> list[Tool]:
@@ -296,6 +352,15 @@ def main(argv: list[str] | None = None) -> None:
     new.add_argument("repo")
     new.add_argument("title")
     new.add_argument("body", nargs="?", default="")
+    prs = commands.add_parser("prs", help="список открытых pull request'ов")
+    prs.add_argument("repo", nargs="?")
+    prs.add_argument("--limit", type=int, default=10)
+    create_pr = commands.add_parser("create-pr", help="создать pull request (нужен токен)")
+    create_pr.add_argument("repo")
+    create_pr.add_argument("title")
+    create_pr.add_argument("head")
+    create_pr.add_argument("--base")
+    create_pr.add_argument("--body", default="")
     args = parser.parse_args(argv)
     tools = {tool.name.removeprefix("github_"): tool for tool in create_github_tools()}
     if args.command == "search":
@@ -308,6 +373,10 @@ def main(argv: list[str] | None = None) -> None:
         result = tools["list_issues"].execute(args.repo, args.state)
     elif args.command == "issue":
         result = tools["get_issue"].execute(args.repo, args.number)
+    elif args.command == "prs":
+        result = tools["list_pull_requests"].execute(args.repo, args.limit)
+    elif args.command == "create-pr":
+        result = tools["create_pull_request"].execute(args.title, args.head, args.base, args.body, args.repo)
     else:
         result = tools["create_issue"].execute(args.title, args.body, args.repo)
     print(json.dumps(result, ensure_ascii=False, indent=1))
