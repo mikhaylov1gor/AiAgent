@@ -63,8 +63,9 @@ description: Что делает навык и когда его использ�
 
 ### Контракт shell с Infra
 
-Модуль `infra.sandbox.adapter` должен экспортировать `create_executor()`. Объект реализует
-`execute(request)` (обычный или `async`) и получает `core.permissions.ShellRequest`:
+Исполнитель реализует `execute(request)` (обычный или `async`) и получает
+`core.permissions.ShellRequest`. В `interfaces/agent.py` подключён
+`infra.sandbox.executor.run_approved`:
 
 | Поле | Значение |
 |---|---|
@@ -74,8 +75,9 @@ description: Что делает навык и когда его использ�
 | `command` | текст команды без изменений |
 | `timeout` | 1–120 секунд |
 
-Пока модуля нет, инструмент `shell` модели не выдаётся. `infra.sandbox.tool.ShellTool`
-регистрировать в агенте нельзя: он запускает команды без подтверждения.
+Адаптеру нужен Docker на Windows или нативном Linux; на macOS он отклоняет запуск.
+`infra.sandbox.tool.ShellTool` регистрировать в агенте нельзя: он запускает команды без
+подтверждения.
 
 ## Compaction
 

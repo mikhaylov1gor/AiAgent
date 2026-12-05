@@ -1,6 +1,5 @@
 """Build the team's agent for one persisted turn."""
 import hashlib
-import importlib
 from pathlib import Path
 
 from core.agent_loop import Agent
@@ -15,21 +14,13 @@ from core.tools.shell import ShellTool
 from memory.long_term import clean_fact, recall
 from shared.config import ROOT
 
-SHELL_ADAPTER = "infra.sandbox.adapter"
+class InfraShell:
+    """Передаёт одобренные параметры адаптеру Infra без изменений."""
 
-
-def load_shell_executor():
-    """Адаптер Infra: `create_executor()` → объект по контракту `ShellExecutor`.
-
-    Пока модуля нет, shell модели не выдаётся: другого пути запуска не регистрируется.
-    """
-    try:
-        module = importlib.import_module(SHELL_ADAPTER)
-    except ModuleNotFoundError as exc:
-        if exc.name != SHELL_ADAPTER:
-            raise
-        return None
-    return module.create_executor()
+    async def execute(self, request):
+        from infra.sandbox.executor import run_approved
+        return await run_approved(request.host_dir, request.mode, request.shell,
+                                  request.command, request.timeout)
 
 
 class RememberFact(Tool):
@@ -76,9 +67,8 @@ def build_agent(db, owner, pending, permissions=None, *, llm=None, workspace_roo
     # чужие workspace и база памяти недоступны даже с согласия пользователя
     access = AccessController(workspace, permissions, PrivateData((workspaces,), db.path))
     tools = ToolRegistry(create_guarded_fs_tools(access))
-    executor = shell_executor if shell_executor is not None else load_shell_executor()
-    if executor is not None:
-        tools.register(ShellTool(access, executor))
+    # единственный shell агента: infra.sandbox.tool.ShellTool не спрашивает согласия
+    tools.register(ShellTool(access, shell_executor or InfraShell()))
     tools.register(ReadSkillTool(skills))
     tools.register(RememberFact(pending))
     tools.register(RecallFacts(db, owner))
