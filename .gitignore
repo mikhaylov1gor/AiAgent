@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .env
 .env.*
+!.env.example
 *.db
 *.sqlite3
 .idea/
@@ -12,3 +13,4 @@ venv/
 .DS_Store
 docker-data/
 logs/
+.zcode/

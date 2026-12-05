@@ -4,20 +4,25 @@ import asyncio
 from interfaces.service import ConversationService
 from shared.config import database_path, owner_id
 from shared.db import Database
+from skills.reminders import start_reminders
 
 
 async def chat(service):
-    await service.resume()
-    print("Персональный ассистент. /help — команды, /exit — выход.")
-    while True:
-        try:
-            text = input("Вы: ").strip()
-        except EOFError:
-            break
-        if text in ("/exit", "/quit"):
-            break
-        if text:
-            print(await service.submit("cli", text))
+    scheduler = start_reminders(service.db, service.owner)
+    try:
+        await service.resume()
+        print("Персональный ассистент. /help — команды, /exit — выход.")
+        while True:
+            try:
+                text = input("Вы: ").strip()
+            except EOFError:
+                break
+            if text in ("/exit", "/quit"):
+                break
+            if text:
+                print(await service.submit("cli", text))
+    finally:
+        await scheduler.stop()
 
 
 def main():

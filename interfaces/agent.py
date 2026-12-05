@@ -8,7 +8,9 @@ from core.llm import GatewayClient
 from core.prompts import SKILLS_DIR, load_system_prompt
 from core.skills import ReadSkillTool, SkillLibrary
 from core.tools import Tool, ToolRegistry, Workspace, create_fs_tools
+from infra.sandbox.tool import shell_tool_for
 from memory.long_term import clean_fact, recall
+from skills import create_skill_tools
 from shared.config import ROOT
 
 
@@ -50,8 +52,13 @@ def build_agent(db, owner, pending, *, llm=None, workspace_root=None):
         raise ValueError("Храните базу памяти вне рабочего каталога инструментов.")
     skills = SkillLibrary([SKILLS_DIR])
     tools = ToolRegistry(create_fs_tools(workspace))
+    shell = shell_tool_for(workspace.root)  # same folder as the file tools, when visible
+    if shell:
+        tools.register(shell)
     tools.register(ReadSkillTool(skills))
     tools.register(RememberFact(pending))
     tools.register(RecallFacts(db, owner))
+    for tool in create_skill_tools(db, owner):  # search, GitHub, reminders, calendars
+        tools.register(tool)
     client = llm if llm is not None else GatewayClient()
     return Agent(client, tools, system_prompt=load_system_prompt(skills), compactor=Compactor(client))
