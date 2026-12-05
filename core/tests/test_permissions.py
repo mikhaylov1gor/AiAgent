@@ -353,6 +353,19 @@ class ShellPermissionsTest(Base):
         with self.assertRaises(ToolError):
             expired.consume(request)
 
+    def test_folder_replaced_while_the_prompt_is_open(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        self.task(True)
+
+        def replace():
+            folder.rename(self.root / "moved")
+            folder.mkdir()
+
+        self.ui.on_ask = replace
+        self.assertIn("replaced while waiting", self.run_shell(folder=str(folder)))
+        self.assertEqual(self.executor.runs, [])
+
     def test_model_cannot_choose_mount_or_approval(self):
         self.task()
         for extra in ({"mode": "rw"}, {"host_dir": "/"}, {"approved": True}):

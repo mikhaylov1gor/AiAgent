@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from functools import partial
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from core.llm import LLMResponse
 from interfaces import presence
@@ -194,13 +194,23 @@ class CliPermissions(unittest.IsolatedAsyncioTestCase):
             self.assertIn(part, output)
         self.assertNotIn("\x1b", output)
 
-    async def test_shell_is_absent_without_the_infra_adapter(self):
+    async def test_default_assembly_calls_the_infra_adapter_only_after_approval(self):
+        self.out.mkdir()
         factory = partial(build_agent, llm=self.model, workspace_root=self.root / "work")
-        service = ConversationService(Database(self.db_path), "42", factory)
-        with patch("interfaces.agent.load_shell_executor", return_value=None):
-            await service.submit("cli", "привет")
-        self.assertIn("write_file", self.model.tool_names)
-        self.assertNotIn("shell", self.model.tool_names)
+        service = ConversationService(
+            Database(self.db_path), "42", factory,
+            approval_ui=TerminalApproval(interactive=lambda: True, flush=lambda: None))
+        command = "echo  'как есть'"
+        self.model.plans["запусти"] = [("shell", {"command": command, "folder": str(self.out)})]
+        run = AsyncMock(return_value={"stdout": "", "exit_code": 0})
+        with patch("infra.sandbox.executor.run_approved", run), redirect_stdout(io.StringIO()):
+            with patch("builtins.input", return_value="2"):
+                await service.submit("cli", "запусти")
+            run.assert_not_awaited()
+            with patch("builtins.input", return_value="1"):
+                await service.submit("cli", "запусти")
+        run.assert_awaited_once_with(self.out, "ro", "bash", command, 30)
+        self.assertIn("shell", self.model.tool_names)
 
 
 if __name__ == "__main__":

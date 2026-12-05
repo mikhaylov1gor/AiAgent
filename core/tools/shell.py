@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
+from pathlib import Path
 from typing import Any, Optional
 
 from core.permissions import READ, WRITE, AccessController, ShellRequest
@@ -84,10 +86,27 @@ class ShellTool(Tool):
                 raise ToolError("this folder contains assistant private data and cannot be mounted")
             mode = "rw" if changes_files else "ro"
             request = ShellRequest(location.target, mode, shell, command, timeout)
+            identity = _identity(location.target)
             approval = await self._access.permissions.approve_shell(request)
             self._access.unchanged(path, location)
+            # адаптер по строке пути не отличит каталог, подменённый другим обычным
+            if _identity(location.target) != identity:
+                raise ToolError("folder was replaced while waiting for approval; nothing was run")
             approval.consume(request)
 
-        if inspect.iscoroutinefunction(self._executor.execute):
-            return await self._executor.execute(request)
-        return await asyncio.to_thread(self._executor.execute, request)
+        try:
+            if inspect.iscoroutinefunction(self._executor.execute):
+                return await self._executor.execute(request)
+            return await asyncio.to_thread(self._executor.execute, request)
+        except Exception as exc:
+            if not location.internal:
+                self._access.permissions.report(False, f"Команда не выполнена: {exc}")
+            raise
+
+
+def _identity(folder: Path) -> tuple[int, int]:
+    try:
+        info = os.stat(folder)
+    except OSError as exc:
+        raise ToolError(f"folder is not accessible: {exc}") from exc
+    return info.st_dev, info.st_ino
