@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, time, timedelta, timezone
@@ -248,9 +250,38 @@ class SinkTest(unittest.TestCase):
     def test_default_sink(self):
         with patch("skills.reminders.setting", return_value="BOT"):
             self.assertIsInstance(r.default_sink("4242"), r.TelegramSink)
-            self.assertIsInstance(r.default_sink("user-42"), r.ConsoleSink)  # владелец не число — в консоль
-        with patch("skills.reminders.setting", return_value=None):
+            sink = r.default_sink("user-42")  # не число — в Telegram не уйдёт
+            self.assertIsInstance(sink, (r.WindowsToastSink, r.ConsoleSink))
+            self.assertNotIsInstance(sink, r.TelegramSink)
+        with patch("skills.reminders.setting", return_value=None), \
+             patch("skills.reminders.is_windows", return_value=False):
             self.assertIsInstance(r.default_sink("4242"), r.ConsoleSink)
+        with patch("skills.reminders.setting", return_value=None), \
+             patch("skills.reminders.is_windows", return_value=True):
+            self.assertIsInstance(r.default_sink("4242"), r.WindowsToastSink)
+
+
+class WindowsToastTest(unittest.TestCase):
+    def test_show_encodes_script_and_escapes_xml(self):
+        done = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+        with patch("skills.reminders.subprocess.run", return_value=done) as run:
+            r.WindowsToastSink._show("Позвонить <маме> & 'выйти'")
+            args = run.call_args[0][0]
+            self.assertEqual(args[:3], ["powershell", "-NoProfile", "-NonInteractive"])
+            script = base64.b64decode(args[4]).decode("utf-16-le")
+            self.assertIn("ToastText02", script)
+            self.assertIn("Позвонить &lt;маме&gt; &amp; &apos;выйти&apos;", script)
+
+    def test_failure_raises_delivery_error(self):
+        done = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"boom")
+        with patch("skills.reminders.subprocess.run", return_value=done):
+            with self.assertRaisesRegex(ToolError, "boom"):
+                r.WindowsToastSink._show("x")  # недоставка: планировщик вернёт в очередь
+
+    def test_success_is_quiet(self):
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("skills.reminders.subprocess.run", return_value=done):
+            r.WindowsToastSink._show("x")  # не бросает
 
 
 class ToolsTest(unittest.TestCase):
@@ -269,6 +300,11 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(execute(self.tools, "list_reminders"), [])
         self.assertEqual(execute(self.tools, "list_reminders", include_done=True)[0]["status"], "cancelled")
 
+    def test_seconds_delay(self):
+        made = execute(self.tools, "create_reminder", text="Через полминуты", in_seconds=30)
+        self.assertEqual(made["status"], "pending")
+        # нет ошибок на кириллице и на самой идее секунд
+
     def test_repeat_started_from_a_past_moment(self):
         past = (r.local(r.utcnow()) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")
         made = execute(self.tools, "create_reminder", text="Будни", at=past, every="day", weekdays=[1, 2, 3, 4, 5])
@@ -284,7 +320,10 @@ class ToolsTest(unittest.TestCase):
             ({"text": "x", "at": "2026-13-40T10:00"}, "cannot parse"),
             ({"text": "x", "in_minutes": 0}, "between 1 and 525600"),
             ({"text": "x", "in_minutes": True}, "must be of type integer"),  # bool отсекает реестр
-            ({"text": "x", "in_minutes": 5, "at": "2099-01-01T10:00"}, "either at or in_minutes"),
+            ({"text": "x", "in_minutes": 5, "at": "2099-01-01T10:00"}, "only one of"),
+            ({"text": "x", "in_seconds": 30, "in_minutes": 5}, "only one of"),
+            ({"text": "x", "in_seconds": 0}, "between 1 and 86400"),
+            ({"text": "x", "in_seconds": True}, "must be of type integer"),
             ({"text": "x", "at": "2099-01-01T10:00", "every": "год"}, "one of"),
             ({"text": "x", "at": "2099-01-01T10:00", "every": "day", "weekdays": [0, 9]}, "1..7"),
             ({"text": "x", "at": "2099-01-01T10:00", "every": "week", "weekdays": [1]}, "1..7"),
@@ -295,6 +334,63 @@ class ToolsTest(unittest.TestCase):
         for kwargs, message in cases:
             with self.subTest(kwargs=kwargs):  # реестр возвращает ошибку строкой, не бросает
                 self.assertRegex(execute(self.tools, "create_reminder", **kwargs), message)
+
+
+class CheckServiceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Database(Path(tmp.name) / "state.sqlite3")
+        self.patches = [patch("skills.reminders.Database", lambda path: self.db),
+                        patch("skills.reminders.database_path", return_value=Path("unused")),
+                        patch("skills.reminders.owner_id", return_value="42")]
+
+    def test_check_delivers_and_reschedules(self):
+        now = r.utcnow()
+        with self.db.transaction() as conn:
+            conn.executescript(r.SCHEMA)
+            once = r.add(conn, "42", "Раз", now - timedelta(seconds=10))
+            daily = r.add(conn, "42", "Повтор", now - timedelta(seconds=10), "day")
+        with contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            r.main(["check"])
+        with self.db.transaction() as conn:
+            self.assertEqual(r.one(conn, "42", once["id"])["status"], "done")
+            daily_row = r.one(conn, "42", daily["id"])
+            self.assertEqual(daily_row["status"], "pending")
+            self.assertGreater(datetime.fromisoformat(daily_row["due_at"]), r.utcnow())
+        # очередь пуста: второй check ничего не доставляет
+        with contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            out = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(out))
+            r.main(["check"])
+            self.assertIn("[]", out.getvalue())
+
+    def test_service_install_and_uninstall(self):
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("skills.reminders.subprocess.run", return_value=done) as run,              patch("skills.reminders.is_windows", return_value=True),              contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            r.main(["service", "--install"])
+            create = run.call_args[0][0]
+            self.assertEqual(create[4], r.TASK_NAME)
+            self.assertEqual(create[create.index("/SC"):create.index("/SC") + 2], ["/SC", "MINUTE"])
+            launcher = Path(create[create.index("/TR") + 1])
+            self.assertIn("skills.reminders check", launcher.read_text(encoding="utf-8"))
+            self.addCleanup(launcher.unlink, missing_ok=True)
+            r.main(["service", "--uninstall"])
+            self.assertEqual(run.call_args[0][0][:3], ["schtasks", "/Delete", "/F"])
+
+    def test_service_refused_off_windows(self):
+        with patch("skills.reminders.is_windows", return_value=False),              contextlib.ExitStack() as stack:
+            for item in self.patches:
+                stack.enter_context(item)
+            with self.assertRaises(ToolError):
+                r.main(["service", "--install"])
 
 
 class CommandLineTest(unittest.TestCase):
