@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import contextlib
 import io
 import json
@@ -248,9 +249,30 @@ class SinkTest(unittest.TestCase):
     def test_default_sink(self):
         with patch("skills.reminders.setting", return_value="BOT"):
             self.assertIsInstance(r.default_sink("4242"), r.TelegramSink)
-            self.assertIsInstance(r.default_sink("user-42"), r.ConsoleSink)  # владелец не число — в консоль
-        with patch("skills.reminders.setting", return_value=None):
+            sink = r.default_sink("user-42")  # не число — в Telegram не уйдёт
+            self.assertIsInstance(sink, (r.WindowsToastSink, r.ConsoleSink))
+            self.assertNotIsInstance(sink, r.TelegramSink)
+        with patch("skills.reminders.setting", return_value=None), \
+             patch("skills.reminders.is_windows", return_value=False):
             self.assertIsInstance(r.default_sink("4242"), r.ConsoleSink)
+        with patch("skills.reminders.setting", return_value=None), \
+             patch("skills.reminders.is_windows", return_value=True):
+            self.assertIsInstance(r.default_sink("4242"), r.WindowsToastSink)
+
+
+class WindowsToastTest(unittest.TestCase):
+    def test_show_encodes_script_and_escapes_xml(self):
+        with patch("skills.reminders.subprocess.run") as run:
+            r.WindowsToastSink._show("Позвонить <маме> & 'выйти'")
+            args = run.call_args[0][0]
+            self.assertEqual(args[:3], ["powershell", "-NoProfile", "-NonInteractive"])
+            script = base64.b64decode(args[4]).decode("utf-16-le")
+            self.assertIn("ToastText02", script)
+            self.assertIn("Позвонить &lt;маме&gt; &amp; &apos;выйти&apos;", script)
+
+    def test_failure_is_silent(self):
+        with patch("skills.reminders.subprocess.run", side_effect=OSError("no powershell")):
+            r.WindowsToastSink._show("x")  # не бросает: консоль уже получила сообщение
 
 
 class ToolsTest(unittest.TestCase):

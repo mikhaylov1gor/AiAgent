@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import calendar
 import json
 import logging
+import os
+import subprocess
 from datetime import date, datetime, time, timedelta, timezone
+from xml.sax.saxutils import escape as xml_escape
 from typing import Any, Callable
 
 from core.tools.base import Tool, ToolError
@@ -239,6 +243,42 @@ class ConsoleSink:
         print(f"\n[Напоминание] {message}", flush=True)
 
 
+class WindowsToastSink:
+    """Всплывающее уведомление Windows (toast) через PowerShell, плюс печать в консоль.
+
+    Показывает только пока процесс жив: планировщик работает внутри CLI или бота.
+    Неудачный показ не проваливает доставку — консольный вывод уже произошёл.
+    """
+
+    APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+
+    async def __call__(self, message: str) -> None:
+        print(f"\n[Напоминание] {message}", flush=True)
+        await asyncio.to_thread(self._show, message)
+
+    @staticmethod
+    def _show(message: str) -> None:
+        try:
+            quotes = {"'": "&apos;"}
+            xml = ("<toast><visual><binding template=\"ToastText02\">"
+                   "<text id=\"1\">Напоминание</text>"
+                   f"<text id=\"2\">{xml_escape(message, quotes)}</text>"
+                   "</binding></visual></toast>")
+            script = (
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
+                "ContentType = WindowsRuntime] | Out-Null\n"
+                "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
+                f"$xml.LoadXml('{xml}')\n"
+                "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml\n"
+                "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+                f"'{WindowsToastSink.APP_ID}').Show($toast)")
+            encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                           capture_output=True, timeout=20)
+        except Exception as exc:  # тост не показался — напоминание всё равно доставлено в консоль
+            logger.warning("Windows toast was not shown: %s", exc)
+
+
 class TelegramSink:
     """Отправка владельцу через Bot API — без aiogram."""
 
@@ -253,11 +293,18 @@ class TelegramSink:
             raise ToolError("Telegram did not accept the reminder")
 
 
+def is_windows() -> bool:
+    return os.name == "nt"
+
+
 def default_sink(owner: str) -> Callable:
-    """Куда отправлять: в Telegram, если есть токен бота и числовой id владельца, иначе в консоль."""
+    """Куда отправлять: в Telegram с токеном бота и числовым id владельца, иначе
+    всплывающее уведомление Windows (плюс консоль) или просто консоль."""
     token = setting("TELEGRAM_BOT_TOKEN")
     if token and owner.isascii() and owner.isdigit():
         return TelegramSink(token, owner)
+    if is_windows():
+        return WindowsToastSink()
     return ConsoleSink()
 
 
