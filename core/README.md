@@ -29,7 +29,8 @@ python3 -m unittest discover -s core/tests -t .
 | `LLM_CONTEXT_TOKENS` | `128000` (окно модели, нужно для compaction) |
 
 Шлюз (`infra/gateway`) должен отдавать OpenAI-совместимый `POST /chat/completions`
-с поддержкой `tools`. Стриминг пока не используется.
+с поддержкой `tools`. Если задан `GatewayClient.on_delta`, ответ запрашивается потоком (SSE),
+а рассуждения (`reasoning_content` или `reasoning`) и текст передаются по мере генерации.
 
 ## Навыки (SKILL.md)
 

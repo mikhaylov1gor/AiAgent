@@ -96,6 +96,36 @@ class Indicator(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Жду своей очереди", self.screen.getvalue())
         self.assertIn("Задача из Telegram. Думаю", self.screen.getvalue())
 
+    async def test_reasoning_and_steps_stay_on_screen(self):
+        service = self.build(columns=40)
+
+        class Thinking:
+            on_delta = None
+
+            async def complete(inner, messages, tools=None):
+                if inner.on_delta and messages[-1]["role"] == "user":
+                    for part in ("Сначала посмотрю, что лежит ", "в рабочей папке пользователя.\n",
+                                 "Потом отвечу\x1b[2J"):
+                        inner.on_delta("reasoning", part)
+                    inner.on_delta("content", "Готово")
+                return await self.model.complete(messages, tools)
+
+        original = service.agent_factory
+        service.agent_factory = partial(original.func, llm=Thinking(), **{
+            k: v for k, v in original.keywords.items() if k != "llm"})
+        self.model.plans["что там"] = [("list_dir", {})]
+        async with self.status.working():
+            await service.submit("cli", "что там")
+            history = test_permissions.json.dumps(self.model.results)
+        output = self.screen.getvalue()
+        thoughts = [line for line in output.split("\n") if "│" in line]
+        self.assertGreaterEqual(len(thoughts), 3)
+        self.assertIn("пользователя", " ".join(thoughts))
+        self.assertIn("• Смотрю папку", output)
+        self.assertIn("Потом отвечу\\x1b[2J", output)
+        self.assertNotIn("\x1b[2J", output.replace(CLEAR, ""))
+        self.assertNotIn("Сначала", history)
+
     async def test_line_never_wraps_and_instant_work_shows_nothing(self):
         screen = io.StringIO()
         status = Status(enabled=True, write=screen.write, columns=lambda: 20, delay=0,

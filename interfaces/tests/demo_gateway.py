@@ -4,6 +4,7 @@
     python -m interfaces.tests.demo_gateway 14555 3  # отвечает с задержкой 3 секунды
 
 На реплику «Создай крестики-нолики в <папка>» модель вызывает два write_file.
+На потоковый запрос она присылает заготовленные «рассуждения»: это не настоящая модель.
 """
 import json
 import sys
@@ -16,6 +17,13 @@ FILES = {
     "index.html": '<!doctype html>\n<div id="board"></div>\n<script src="game.js"></script>\n',
     "game.js": "// крестики-нолики\n",
 }
+
+
+THOUGHTS = [
+    "(тестовые рассуждения) Разбираю просьбу пользователя.\n",
+    "Нужны страница и скрипт, ",
+    "поэтому запишу два файла по очереди.\n",
+]
 
 
 def reply(messages):
@@ -43,14 +51,35 @@ def reply(messages):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        time.sleep(DELAY)
         message = {"role": "assistant", **reply(body["messages"])}
+        if body.get("stream"):
+            self.stream(message)
+            return
+        time.sleep(DELAY)
         data = json.dumps({"choices": [{"message": message}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def stream(self, message):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for thought in THOUGHTS:
+            self.event({"reasoning_content": thought})
+            time.sleep(DELAY / len(THOUGHTS))
+        if message.get("tool_calls"):
+            self.event({"tool_calls": [{"index": 0, **message["tool_calls"][0]}]}, "tool_calls")
+        else:
+            self.event({"content": message["content"]}, "stop")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def event(self, delta, finish=None):
+        chunk = {"choices": [{"delta": delta, "finish_reason": finish}]}
+        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.flush()
 
     def log_message(self, *args):
         pass
