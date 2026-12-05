@@ -53,20 +53,29 @@ class SmartHome:
 
 
 def home_view(home: dict) -> dict:
-    """Весь дом: устройства по комнатам (с возможностями и сенсорами) и сценарии."""
-    return {
-        "home": home.get("name", ""),
-        "devices": [device_view(device, room.get("name", ""))
-                    for room in home.get("rooms", []) for device in room.get("devices", [])],
+    """Весь дом: устройства по комнатам (с возможностями и сенсорами) и сценарии.
+
+    В /user/info устройства лежат верхним списком с полем room (имя комнаты),
+    а rooms[].devices содержит только их id.
+    """
+    rooms = {room.get("id"): room.get("name", "") for room in home.get("rooms", [])}
+    view: dict[str, Any] = {
+        "devices": [device_view(device, rooms.get(device.get("room", ""), device.get("room", "")))
+                    for device in home.get("devices", [])],
         "scenarios": [{"id": s["id"], "name": s.get("name", "")}
                       for s in home.get("scenarios", [])],
     }
+    households = home.get("households") or []
+    if households:
+        view["home"] = households[0].get("name", "")
+    return view
 
 
 def device_view(device: dict, room: str = "") -> dict:
     view: dict[str, Any] = {"id": device["id"], "name": device.get("name", "")}
     if device.get("aliases"):
         view["aliases"] = device["aliases"]
+    room = room or device.get("room", "")
     if room:
         view["room"] = room
     if "online" in device:
@@ -74,15 +83,15 @@ def device_view(device: dict, room: str = "") -> dict:
     state = {}
     for capability in device.get("capabilities", []):
         capability_state = capability.get("state") or {}
-        if capability_state.get("instance"):
-            state[capability_state["instance"]] = capability_state.get("value")
+        if capability_state.get("instance") and capability_state.get("value") is not None:
+            state[capability_state["instance"]] = capability_state["value"]
     if state:
         view["state"] = state
     sensors = {}
     for item in device.get("properties", []):
         item_state = item.get("state") or {}
-        if item_state.get("instance"):
-            sensors[item_state["instance"]] = item_state.get("value")
+        if item_state.get("instance") and item_state.get("value") is not None:
+            sensors[item_state["instance"]] = item_state["value"]
     if sensors:
         view["sensors"] = sensors
     return view
@@ -90,11 +99,13 @@ def device_view(device: dict, room: str = "") -> dict:
 
 def find_device(home: dict, query: str) -> dict:
     """Устройство по имени или псевдониму без учёта регистра; неоднозначность — ошибка."""
-    query = " ".join(str(query or "").split()).casefold()
+    raw = " ".join(str(query or "").split())
+    query = raw.casefold()
     if not query:
         raise ToolError("pass the device name, for example 'лампа'")
     matches = [device for _, device in rooms_devices(home)
-               if query in device.get("name", "").casefold()
+               if device["id"] == raw  # точный id из списка совпадений — способ различить одинаковые имена
+               or query in device.get("name", "").casefold()
                or any(query in alias.casefold() for alias in device.get("aliases", []))]
     if not matches:
         raise ToolError(f"device {query!r} is not found; see smart_home_devices for the list")
@@ -105,9 +116,8 @@ def find_device(home: dict, query: str) -> dict:
 
 
 def rooms_devices(home: dict):
-    for room in home.get("rooms", []):
-        for device in room.get("devices", []):
-            yield room.get("name", ""), device
+    for device in home.get("devices", []):
+        yield device.get("room", ""), device
 
 
 def capability_of(device: dict, capability: str | None, value: Any) -> dict:

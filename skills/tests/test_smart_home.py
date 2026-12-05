@@ -6,11 +6,12 @@ from core.tools.base import ToolError
 from skills import http, smart_home as s
 from skills.tests.support import api, execute, json_reply, reply
 
+NULL_CAPS = {"type": "devices.capabilities.mode", "state": {"instance": "fan_speed", "value": None}}
 SOCKET = {
     "id": "d1", "name": "Розетка чайника", "aliases": ["умная розетка"], "type": "devices.types.socket",
     "online": True,
     "capabilities": [{"type": "devices.capabilities.on_off",
-                      "state": {"instance": "on", "value": True}, "retrievable": True}],
+                      "state": {"instance": "on", "value": True}, "retrievable": True}, NULL_CAPS],
     "properties": [{"type": "devices.properties.float",
                     "state": {"instance": "voltage", "value": 219.0}}],
 }
@@ -29,13 +30,15 @@ KETTLE = {
                       "state": {"instance": "temperature", "value": 85}}],
     "properties": [],
 }
-HOME = {
-    "id": "home-1", "name": "Дом",
-    "rooms": [{"id": "r1", "name": "Гостиная", "devices": [SOCKET, LAMP], "groups": []},
-              {"id": "r2", "name": "Кухня", "devices": [KETTLE], "groups": []}],
+HOME = {  # реальная форма /user/info: устройства верхним списком, room — id комнаты
+    "status": "ok",
+    "rooms": [{"id": "r1", "name": "Гостиная", "devices": ["d1", "d2"]},
+              {"id": "r2", "name": "Кухня", "devices": ["d3"]}],
     "groups": [],
-    "scenarios": [{"id": "s1", "name": "Вечерний свет", "is_currently_active": False},
-                  {"id": "s2", "name": "Уход из дома", "is_currently_active": False}],
+    "devices": [dict(SOCKET, room="r1"), dict(LAMP, room="r1"), dict(KETTLE, room="r2")],
+    "scenarios": [{"id": "s1", "name": "Вечерний свет", "is_active": False},
+                  {"id": "s2", "name": "Уход из дома", "is_active": False}],
+    "households": [{"id": "h1", "name": "Дом", "type": "household"}],
 }
 DONE = {"devices": [{"id": "d2", "actions": [
     {"type": "devices.capabilities.on_off", "state": {"instance": "on", "value": True},
@@ -67,6 +70,7 @@ class ViewsTest(unittest.TestCase):
     def test_home_view(self):
         view = s.home_view(HOME)
         self.assertEqual(view["home"], "Дом")
+        self.assertEqual(view["devices"][1]["state"]["brightness"], 40.0)
         self.assertEqual([d["name"] for d in view["devices"]], ["Розетка чайника", "Лампа", "Чайник"])
         self.assertEqual([d["room"] for d in view["devices"]], ["Гостиная", "Гостиная", "Кухня"])
         self.assertEqual(view["devices"][0]["state"], {"on": True})
@@ -77,6 +81,7 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(s.find_device(HOME, "лампа")["id"], "d2")
         self.assertEqual(s.find_device(HOME, "розетка")["id"], "d1")  # по имени
         self.assertEqual(s.find_device(HOME, "умная")["id"], "d1")  # по псевдониму
+        self.assertEqual(s.find_device(HOME, "d3")["id"], "d3")  # по id из списка совпадений
         with self.assertRaisesRegex(ToolError, "several devices match"):
             s.find_device(HOME, "чайник")  # «Розетка чайника» и «Чайник»
         with self.assertRaisesRegex(ToolError, "not found"):
@@ -180,7 +185,8 @@ class ToolsTest(unittest.TestCase):
 
 class CreateToolsTest(unittest.TestCase):
     def test_hidden_without_token(self):
-        self.assertEqual(s.create_smart_home_tools(s.SmartHome(token="")), [])
+        with patch("skills.smart_home.setting", return_value=None):
+            self.assertEqual(s.create_smart_home_tools(), [])
 
     def test_four_tools_with_token(self):
         tools = s.create_smart_home_tools(s.SmartHome(token="TOKEN", fetch=lambda *a, **k: None))
